@@ -103,8 +103,18 @@ Darf man ein Blatt mit in die Prüfung nehmen? Lernpfad → **Hilfsblatt zum Mit
   - Abläufe als Pfeilkette
   - Matrizen
   - Begriffe
-  - Grafiken aus dem Skript mit nummerierten Punkten an den Stellen der Beschriftung. Bei hochkant stehenden Grafiken steht die Legende daneben, mit Linien zu den Punkten.
-- **Die KI schreibt nur die Kurztexte** (Kernsatz, 2–5 Fakten, Ablauf) je Einheit, einmal und für alle im Kurs gleich. Prüfungsrelevante Einheiten bekommen sie schon im Hintergrund, fehlende schreibt sie beim Öffnen mit Vortritt. Jeder Satz muss wie der Klausur-Hinweis aus dem Material stammen; Organisatorisches und Dopplungen fliegen raus, ein Ablauf zählt nur ganz (3–6 Schritte). Ohne KI besteht das Blatt aus Zusammenfassung, Stolperstellen, Begriffen und Grafiken. Neue Schwerpunkte oder ein neu analysierter Abschnitt → neue Kurztexte.
+  - Grafiken aus dem Skript wie in der Lösung: Jede Beschriftung steht wieder an ihrer Stelle im Bild, so groß wie im Original
+- **Nur Wissen zum Nachschlagen, nichts doppelt.** Der Kern räumt auf, bevor die Oberfläche setzt:
+  - **Keine Beispiele:** Szenario-Matrizen („Erstelle die SWOT für ein Café“) fehlen. Statt einer falsch beantworteten Anwendungsfrage (Stufe 3) steht ihr Prinzip da. Nebensätze wie „…, etwa Drucker und Tinte“ oder „(z. B. …)“ werden abgeschnitten, „etwa 19 %“ bleibt.
+  - **Keine Sätze über das Material:** „Dieses Material erklärt …“, „Im Abschnitt …“ fliegen raus. Die Zusammenfassung der Einheit steht nicht auf dem Blatt.
+  - **Abkürzungen ausgeschrieben:** Paare wie „Human-Centered Design (HCD)“ liest der Kern aus den Skripten (auch „HCD (Human-Centered Design)“ und „Bruttoinlandsprodukt (BIP)“). Passende Begriffe heißen dann so; ohne passenden Begriff kommt „HCD: Human-Centered Design“ als eigener Eintrag dazu.
+  - **Nichts doppelt** (außer in Grafiken): Was ein wichtigerer Baustein schon sagt, fliegt raus, auch über Einheiten hinweg. Verglichen werden Wortstämme: drei Viertel davon und das eigentliche Fachwort müssen im anderen Baustein stehen. So bleiben Gegensätze wie Angebots- und Nachfrageüberschuss beide stehen. Derselbe Begriff steht nur einmal da.
+- **Die KI schreibt nur die Kurztexte** (Kernsatz, 2–6 Fakten, Ablauf) je Einheit, einmal und für alle im Kurs gleich:
+  - Verlangt sind Merksätze, Definitionen, Formeln mit Bedeutung der Zeichen, Bedingungen, Unterschiede. Keine Beispiele, keine Einleitung. Fachbegriffe stehen beim ersten Mal mit Abkürzung da.
+  - Prüfungsrelevante Einheiten bekommen die Kurztexte schon im Hintergrund, fehlende schreibt sie beim Öffnen mit Vortritt.
+  - Jeder Satz muss wie der Klausur-Hinweis aus dem Material stammen. Ein Ablauf zählt nur ganz (3–6 Schritte).
+  - Ohne KI besteht das Blatt aus Stolperstellen, Begriffen, Abläufen und Grafiken.
+  - Neue Schwerpunkte oder ein neu analysierter Abschnitt → neue Kurztexte.
 - **Jede Seite wird voll:**
   - Die Oberfläche misst jeden Baustein in echter Größe und nimmt die größte Schrift (6,5–9 pt), bei der der ganze Prüfungsstoff auf die Seiten passt.
   - Dann füllt sie nach Wichtigkeit auf. Zuletzt kommen kleine Begriffe, die Lücken stopfen.
@@ -118,6 +128,15 @@ Darf man ein Blatt mit in die Prüfung nehmen? Lernpfad → **Hilfsblatt zum Mit
   - Ergänzte Themen stehen vorne und haben Vorrang vor allem anderen. Höchstens 12, gespeichert auf diesem Gerät.
   - Auf dem eigenen Server zählt jedes Ergänzen zum Stundenlimit von „Frag die KI“.
 - **Streichen:** In der Vorschau auf einen Baustein klicken (oder Enter), schon ist er weg. Ein Titel streicht das ganze Thema. Die Lücke füllt sich mit dem nächsten Stoff. „Rückgängig“ steht im Hinweis, gestrichene Bausteine lassen sich einzeln oder alle zurückholen. Gespeichert auf diesem Gerät.
+- **Zoom:** Die Vorschau ist auf die Breite eingepasst. Mit −/+, zwei Fingern oder Strg+Mausrad wird sie größer, auch zum Streichen am Handy. Gedruckt wird immer in echter Größe.
+- **Sag der KI, was sie ändern soll:** in deinen Worten, auch in einer anderen Sprache, z. B. „Ergänze das Wasserfallmodell und fass SWOT kürzer zusammen“. Die KI zerlegt den Wunsch in höchstens 5 Aufträge, der Code führt sie aus:
+  - **Ergänzen:** wie oben, nur aus dem Skript.
+  - **Entfernen:**
+    - Ein Thema oder ergänztes Thema verschwindet ganz.
+    - Sonst werden alle Bausteine gestrichen, in denen das Wort steht, Grafiken ausgenommen.
+    - Beides lässt sich zurückholen.
+  - **Neu zusammenfassen:** Ein Thema (oder „alle“ Prüfungsthemen) schreibt die KI mit deinem Wunsch neu. Das gilt **nur für dich**: Die anderen im Kurs behalten den gemeinsamen Text. Unter „Deine Fassungen“ holst du den gemeinsamen zurück. Wird der Abschnitt neu analysiert, verfällt deine Fassung.
+  - Auf dem eigenen Server zählen der Auftrag und jedes Neu-Zusammenfassen zum Stundenlimit von „Frag die KI“.
 - **Drucken:** PC-App und Browser (auch am Handy über deinen Server). Die Handy-Apps können nicht drucken (Android/iOS-WebView ohne Druckfunktion).
 
 ### Eigene Aufgaben

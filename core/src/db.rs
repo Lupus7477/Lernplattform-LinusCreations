@@ -194,6 +194,16 @@ ALTER TABLE units ADD COLUMN sheet TEXT;
 PRAGMA user_version = 9;
 ";
 
+/// Version 10: Hilfsblatt ohne Beispiele und Meta-Sätze. `sheet_mine` = eigene Fassung einer Einheit („fasse neu zusammen“
+/// am Blatt), nur für diese Person. Alle bisherigen Kurztexte verwerfen: der Worker schreibt sie mit dem neuen Prompt neu.
+const V10: &str = "
+CREATE TABLE sheet_mine(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE, points TEXT NOT NULL,
+  PRIMARY KEY(user_id, unit_id)) WITHOUT ROWID;
+UPDATE units SET sheet = NULL;
+PRAGMA user_version = 10;
+";
+
 pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(SCHEMA)?;
@@ -231,6 +241,9 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
     }
     if version < 9 {
         conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; BEGIN; {V9} COMMIT; PRAGMA foreign_keys = ON;"))?;
+    }
+    if version < 10 {
+        conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; BEGIN; {V10} COMMIT; PRAGMA foreign_keys = ON;"))?;
     }
     Ok(conn)
 }
@@ -417,7 +430,8 @@ mod tests {
         }
         let conn = open(&path).unwrap();
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM sheet_mine", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         // Lektion ohne Einheit: nur ein Kurs → gehört zu ihm
         let courses: Vec<Option<i64>> = column(&conn, "SELECT course_id FROM lessons ORDER BY id", []).unwrap();
         assert_eq!(courses, vec![Some(5), Some(5)]);

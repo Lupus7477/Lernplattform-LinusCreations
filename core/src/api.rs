@@ -204,10 +204,17 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
         }
         "explain" => ok(explain(c, who, args!(v, { unit_id: i64 }), on_token)?),
         "sheet" => ok(sheet(c, who, args!(v, { course_id: i64 }))?),
-        "sheet_part" => ok(sheet_part(c, who, args!(v, { unit_id: i64 }))?),
+        "sheet_part" => {
+            let (unit_id, wish, reset) = args!(v, { unit_id: i64, wish: Option<String>, reset: Option<bool> });
+            ok(sheet_part(c, who, unit_id, wish, reset.unwrap_or(false))?)
+        }
         "sheet_topic" => {
-            let (course_id, topic) = args!(v, { course_id: i64, topic: String });
-            ok(sheet_topic(c, who, course_id, &topic)?)
+            let (course_id, topic, wish) = args!(v, { course_id: i64, topic: String, wish: Option<String> });
+            ok(sheet_topic(c, who, course_id, &topic, wish.as_deref())?)
+        }
+        "sheet_command" => {
+            let (course_id, text) = args!(v, { course_id: i64, text: String });
+            ok(sheet_command(c, who, course_id, &text)?)
         }
         "ask" => {
             let (unit_id, messages) = args!(v, { unit_id: Option<i64>, messages: Vec<ChatIn> });
@@ -844,6 +851,7 @@ fn explain(c: &Core, who: &Who, unit_id: i64, on_token: &mut dyn FnMut(&str)) ->
 // ---------- Hilfsblatt ----------
 
 /// Eine Frage, wie das Hilfsblatt sie braucht: mit Lösung. Abläufe, Matrizen und Grafiken immer, die übrigen nur als Stolperstelle.
+/// `kind: "fact"` = falsch beantwortete Anwendungsfrage: statt des Beispiels steht ihre Begründung (`prompt`) da.
 #[derive(Serialize)]
 struct SheetQuestion {
     kind: String,
@@ -870,13 +878,14 @@ struct SheetTerm {
 struct SheetUnit {
     id: i64,
     title: String,
-    summary: String,
     /// Passt zu den Prüfungsschwerpunkten oder enthält eine von mir gemerkte Frage
     core: bool,
     /// Wie unsicher ich hier bin: 0 = sitzt, 1 = zuletzt alles falsch. Ohne Fragen: ungelernt.
     weak: f64,
     /// Von der KI verdichtet; None = noch nicht geschrieben (`sheet_part`)
     points: Option<import::SheetPoints>,
+    /// `points` ist meine eigene Fassung („fasse neu zusammen“), nicht die gemeinsame
+    mine: bool,
     terms: Vec<SheetTerm>,
     questions: Vec<SheetQuestion>,
 }
@@ -896,31 +905,35 @@ fn sheet_weak(box_: i64, wrong: bool, marked: bool) -> f64 {
 
 /// Alles fürs Hilfsblatt eines Kurses, ohne KI. Auswahl und Anordnung macht die Oberfläche (sie misst, was aufs Papier passt).
 /// Ausgeblendete Fragen zählen nicht; Einheiten, deren Fragen ich alle ausgeblendet habe, fehlen ganz.
+/// Nur Wissen zum Nachschlagen: Beispiele, Szenarien und Sätze über das Material fliegen raus (`import::polish`),
+/// Abkürzungen aus den Skripten stehen ausgeschrieben da, und nichts steht doppelt (außer in Grafiken).
 fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
     let conn = c.db.lock().unwrap();
     role(&conn, who, course_id)?;
     let mut units: Vec<SheetUnit> = Vec::new();
+    let mut texts: HashMap<i64, String> = HashMap::new();
     {
         let mut st = conn
-            .prepare("SELECT id, title, summary, COALESCE(exam, '[]') != '[]', sheet FROM units WHERE course_id = ?1 AND status = 'ready' ORDER BY idx")
+            .prepare(
+                "SELECT u.id, u.title, COALESCE(u.exam, '[]') != '[]', COALESCE(m.points, u.sheet), m.points IS NOT NULL, u.source_text, u.orga
+                 FROM units u LEFT JOIN sheet_mine m ON m.unit_id = u.id AND m.user_id = ?2
+                 WHERE u.course_id = ?1 AND u.status = 'ready' ORDER BY u.idx",
+            )
             .map_err(err)?;
-        let rows = st
-            .query_map([course_id], |r| {
-                let points: Option<String> = r.get(4)?;
-                Ok(SheetUnit {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    summary: r.get(2)?,
-                    core: r.get(3)?,
-                    weak: 0.0,
-                    points: points.and_then(|p| serde_json::from_str(&p).ok()),
-                    terms: vec![],
-                    questions: vec![],
-                })
-            })
-            .map_err(err)?;
-        for u in rows {
-            units.push(u.map_err(err)?);
+        let mut rows = st.query(params![course_id, who.id]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let (id, points, source, orga): (i64, Option<String>, String, Option<String>) = (r.get(0).map_err(err)?, r.get(3).map_err(err)?, r.get(5).map_err(err)?, r.get(6).map_err(err)?);
+            texts.insert(id, import::learn_text(&source, orga.as_deref()));
+            units.push(SheetUnit {
+                id,
+                title: r.get(1).map_err(err)?,
+                core: r.get(2).map_err(err)?,
+                weak: 0.0,
+                points: points.and_then(|p| serde_json::from_str(&p).ok()).map(import::polish_points),
+                mine: r.get(4).map_err(err)?,
+                terms: vec![],
+                questions: vec![],
+            });
         }
     }
     let at: HashMap<i64, usize> = units.iter().enumerate().map(|(i, u)| (u.id, i)).collect();
@@ -929,7 +942,7 @@ fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
         let mut st = conn
             .prepare(
                 "SELECT q.unit_id, q.kind, q.prompt, q.answer, q.why, q.options, q.groups, q.spots, f.image,
-                   COALESCE(p.box, 0), COALESCE(p.wrong, 0), COALESCE(p.marked, 0), COALESCE(p.hidden, 0)
+                   COALESCE(p.box, 0), COALESCE(p.wrong, 0), COALESCE(p.marked, 0), COALESCE(p.hidden, 0), q.level
                  FROM questions q JOIN units u ON u.id = q.unit_id
                  LEFT JOIN progress p ON p.question_id = q.id AND p.user_id = ?2
                  LEFT JOIN figures f ON f.id = q.figure_id AND q.kind = 'label'
@@ -938,8 +951,8 @@ fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
             .map_err(err)?;
         let mut rows = st.query(params![course_id, who.id]).map_err(err)?;
         while let Some(r) = rows.next().map_err(err)? {
-            let (unit, kind, box_, wrong, marked, hidden): (i64, String, i64, bool, bool, bool) =
-                (r.get(0).map_err(err)?, r.get(1).map_err(err)?, r.get(9).map_err(err)?, r.get(10).map_err(err)?, r.get(11).map_err(err)?, r.get(12).map_err(err)?);
+            let (unit, kind, box_, wrong, marked, hidden, level): (i64, String, i64, bool, bool, bool, i64) =
+                (r.get(0).map_err(err)?, r.get(1).map_err(err)?, r.get(9).map_err(err)?, r.get(10).map_err(err)?, r.get(11).map_err(err)?, r.get(12).map_err(err)?, r.get(13).map_err(err)?);
             let t = tally.entry(unit).or_default();
             if hidden {
                 continue;
@@ -949,25 +962,29 @@ fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
             let Some(&i) = at.get(&unit) else { continue };
             units[i].core |= marked;
             let image: Option<String> = r.get(8).map_err(err)?;
-            let keep = match kind.as_str() {
-                "order" | "sort" => true,
-                "label" => image.is_some(),
-                _ => wrong,
+            let text = |i: usize| -> R<String> { r.get(i).map_err(err) };
+            let why = import::polish(&text(4)?).unwrap_or_default();
+            // Stufe 1 = Begriffe, 2 = Zusammenhänge, ab 3 = Anwendung auf neue Beispiele. Matrizen ab Stufe 2 sind Szenarien („ein Café“).
+            let (kind, prompt) = match kind.as_str() {
+                "order" => (kind, text(2)?),
+                "sort" if level <= 1 => (kind, text(2)?),
+                "label" if image.is_some() => (kind, text(2)?),
+                "sort" | "label" => continue,
+                _ if !wrong => continue,
+                _ if level >= 3 && why.is_empty() => continue,
+                _ if level >= 3 => ("fact".to_string(), why.clone()),
+                _ => (kind, text(2)?),
             };
-            if !keep {
-                continue;
-            }
-            let json = |i: usize| -> R<String> { r.get(i).map_err(err) };
             units[i].questions.push(SheetQuestion {
-                kind,
-                prompt: json(2)?,
-                answer: json(3)?,
-                why: json(4)?,
-                options: serde_json::from_str(&json(5)?).unwrap_or_default(),
-                groups: serde_json::from_str(&json(6)?).unwrap_or_default(),
-                spots: serde_json::from_str(&json(7)?).unwrap_or_default(),
+                prompt,
+                answer: if kind == "fact" { String::new() } else { text(3)? },
+                why,
+                options: serde_json::from_str(&text(5)?).unwrap_or_default(),
+                groups: serde_json::from_str(&text(6)?).unwrap_or_default(),
+                spots: serde_json::from_str(&text(7)?).unwrap_or_default(),
                 image,
                 wrong,
+                kind,
             });
         }
     }
@@ -975,8 +992,9 @@ fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
         let mut st = conn.prepare("SELECT t.unit_id, t.term, t.definition FROM terms t JOIN units u ON u.id = t.unit_id WHERE u.course_id = ?1 ORDER BY t.id").map_err(err)?;
         let mut rows = st.query([course_id]).map_err(err)?;
         while let Some(r) = rows.next().map_err(err)? {
-            if let Some(&i) = at.get(&r.get(0).map_err(err)?) {
-                units[i].terms.push(SheetTerm { term: r.get(1).map_err(err)?, definition: r.get(2).map_err(err)? });
+            let (unit, term, def): (i64, String, String) = (r.get(0).map_err(err)?, r.get(1).map_err(err)?, r.get(2).map_err(err)?);
+            if let (Some(&i), Some(definition)) = (at.get(&unit), import::polish(&def)) {
+                units[i].terms.push(SheetTerm { term: term.trim().to_string(), definition });
             }
         }
     }
@@ -984,6 +1002,8 @@ fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
     for u in &mut units {
         u.weak = tally.get(&u.id).map_or(0.7, |&(sum, seen)| sum / seen as f64);
     }
+    sheet_abbreviations(&mut units, &texts);
+    sheet_dedupe(&mut units);
     let pending = conn
         .query_row(
             "SELECT COUNT(*) FROM units u JOIN courses c ON c.id = u.course_id
@@ -995,22 +1015,107 @@ fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
     Ok(SheetOut { units, pending })
 }
 
+/// Abkürzungen aus den Skripten: Begriffe in Lang- oder Kurzform heißen „Human-Centered Design (HCD)“.
+/// Steht ein Paar in keinem Begriff, kommt es als eigener Begriff in die Einheit, in deren Text es steht (einmal pro Kurs).
+fn sheet_abbreviations(units: &mut [SheetUnit], texts: &HashMap<i64, String>) {
+    let mut pairs: Vec<(String, String, usize)> = Vec::new();
+    for (i, u) in units.iter().enumerate() {
+        for (long, short) in import::abbreviations(texts.get(&u.id).map_or("", String::as_str)) {
+            if !pairs.iter().any(|(_, s, _)| s == &short) {
+                pairs.push((long, short, i));
+            }
+        }
+    }
+    let same = |a: &str, b: &str| learn::normalize(a) == learn::normalize(b);
+    let mut used = vec![false; pairs.len()];
+    for t in units.iter_mut().flat_map(|u| u.terms.iter_mut()) {
+        if let Some(k) = pairs.iter().position(|(long, short, _)| same(&t.term, short) || same(&t.term, long) || t.term.contains(&format!("({short})"))) {
+            if !t.term.contains(&format!("({})", pairs[k].1)) {
+                t.term = format!("{} ({})", pairs[k].0, pairs[k].1);
+            }
+            used[k] = true;
+        }
+    }
+    for ((long, short, i), used) in pairs.into_iter().zip(used) {
+        if !used {
+            units[i].terms.push(SheetTerm { term: short, definition: long });
+        }
+    }
+}
+
+/// Nichts doppelt: in der Reihenfolge der Wichtigkeit (Prüfungsstoff, dann die unsicherste Einheit; darin Abläufe und Matrizen,
+/// Stolperstellen, Kernsatz, Punkte, KI-Ablauf, Begriffe) fliegt raus, was ein schon behaltener Baustein sagt (`import::covered`).
+/// Derselbe Begriff zählt nur einmal. Grafiken bleiben immer und verdrängen nichts.
+fn sheet_dedupe(units: &mut [SheetUnit]) {
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    order.sort_by(|&a, &b| units[b].core.cmp(&units[a].core).then(units[b].weak.total_cmp(&units[a].weak)).then(a.cmp(&b)));
+    let mut kept: Vec<std::collections::HashSet<String>> = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    let mut fresh = |text: &str| {
+        let st = import::stems(text);
+        if import::covered(&st, &kept) {
+            return false;
+        }
+        if !st.is_empty() {
+            kept.push(st);
+        }
+        true
+    };
+    let q_text = |q: &SheetQuestion| match q.kind.as_str() {
+        "order" => q.options.join(" "),
+        "sort" => q.groups.iter().map(|g| format!("{} {}", g.name, g.items.join(" "))).collect::<Vec<_>>().join(" "),
+        _ => format!("{} {}", q.prompt, q.answer),
+    };
+    for i in order {
+        let u = &mut units[i];
+        for structure in [true, false] {
+            u.questions.retain(|q| q.kind == "label" || matches!(q.kind.as_str(), "order" | "sort") != structure || fresh(&q_text(q)));
+        }
+        if let Some(p) = u.points.as_mut() {
+            if !fresh(&p.kern) {
+                p.kern.clear();
+            }
+            p.punkte.retain(|t| fresh(t));
+            if !p.folge.is_empty() && !fresh(&p.folge.join(" ")) {
+                p.folge.clear();
+            }
+        }
+        u.terms.retain(|t| names.insert(learn::normalize(&t.term)) && fresh(&format!("{} {}", t.term, t.definition)));
+    }
+}
+
 /// Hilfsblatt-Text einer Einheit: einmal von der KI schreiben lassen (mit Vortritt), danach aus der Datenbank, für alle im Kurs gleich.
-fn sheet_part(c: &Core, who: &Who, unit_id: i64) -> R<import::SheetPoints> {
+/// `wish` (KI-Auftrag „fasse neu zusammen“) = eigene Fassung nur für mich; `reset` = meine Fassung löschen, die gemeinsame gilt wieder.
+fn sheet_part(c: &Core, who: &Who, unit_id: i64, wish: Option<String>, reset: bool) -> R<import::SheetPoints> {
     let (title, text, cached, exam) = {
         let conn = c.db.lock().unwrap();
         unit_role(&conn, who, unit_id)?;
+        if reset {
+            conn.execute("DELETE FROM sheet_mine WHERE user_id = ?1 AND unit_id = ?2", params![who.id, unit_id]).map_err(err)?;
+        }
         conn.query_row("SELECT title, source_text, orga, sheet, exam FROM units WHERE id = ?1", [unit_id], |r| {
             let (source, orga): (String, Option<String>) = (r.get(1)?, r.get(2)?);
             Ok((r.get::<_, String>(0)?, import::learn_text(&source, orga.as_deref()), r.get::<_, Option<String>>(3)?, topics(r.get(4)?)))
         })
         .map_err(err)?
     };
-    if let Some(p) = cached.and_then(|s| serde_json::from_str(&s).ok()) {
-        return Ok(p);
+    let wish = wish.map(|w| w.trim().chars().take(200).collect::<String>()).filter(|w| !w.is_empty());
+    if wish.is_none() {
+        if let Some(p) = cached.and_then(|s| serde_json::from_str(&s).ok()) {
+            return Ok(import::polish_points(p));
+        }
     }
-    let p = import::sheet_points(&c.ai, &title, &text, &exam, true).map_err(err)?;
-    c.db.lock().unwrap().execute("UPDATE units SET sheet = ?1 WHERE id = ?2", params![serde_json::to_string(&p).map_err(err)?, unit_id]).map_err(err)?;
+    let p = import::sheet_points(&c.ai, &title, &text, &exam, wish.as_deref().unwrap_or(""), true).map_err(err)?;
+    let json = serde_json::to_string(&p).map_err(err)?;
+    let conn = c.db.lock().unwrap();
+    match wish {
+        Some(_) => conn.execute(
+            "INSERT INTO sheet_mine(user_id, unit_id, points) VALUES(?1, ?2, ?3) ON CONFLICT(user_id, unit_id) DO UPDATE SET points = excluded.points",
+            params![who.id, unit_id, json],
+        ),
+        None => conn.execute("UPDATE units SET sheet = ?1 WHERE id = ?2", params![json, unit_id]),
+    }
+    .map_err(err)?;
     Ok(p)
 }
 
@@ -1022,7 +1127,7 @@ struct TopicOut {
 
 /// Selbst ergänztes Thema fürs Hilfsblatt: nur aus den Skripten des Kurses. Steht es nirgends, fragt der Kern die KI gar nicht.
 /// Nicht gespeichert: die Liste der Themen gehört zu den Einstellungen des Blatts in der Oberfläche.
-fn sheet_topic(c: &Core, who: &Who, course_id: i64, topic: &str) -> R<TopicOut> {
+fn sheet_topic(c: &Core, who: &Who, course_id: i64, topic: &str, wish: Option<&str>) -> R<TopicOut> {
     let topic = topic.trim();
     if !(2..=80).contains(&topic.chars().count()) {
         return Err("Gib ein Thema mit 2 bis 80 Zeichen ein.".into());
@@ -1038,8 +1143,22 @@ fn sheet_topic(c: &Core, who: &Who, course_id: i64, topic: &str) -> R<TopicOut> 
     if excerpt.is_empty() {
         return Ok(TopicOut { found: false, points: None });
     }
-    let points = import::sheet_points(&c.ai, topic, &excerpt, &[], true).map_err(err)?;
+    let points = import::sheet_points(&c.ai, topic, &excerpt, &[], wish.unwrap_or(""), true).map_err(err)?;
     Ok(TopicOut { found: true, points: Some(points) })
+}
+
+/// KI-Auftrag am Blatt in eigenen Worten (jede Sprache) → Aufträge. Ausführen und prüfen tut die Oberfläche mit den Befehlen oben.
+fn sheet_command(c: &Core, who: &Who, course_id: i64, text: &str) -> R<Vec<import::SheetAction>> {
+    let text = text.trim();
+    if !(2..=300).contains(&text.chars().count()) {
+        return Err("Schreib der KI in 2 bis 300 Zeichen, was sie ändern soll.".into());
+    }
+    let titles: Vec<String> = {
+        let conn = c.db.lock().unwrap();
+        role(&conn, who, course_id)?;
+        db::column(&conn, "SELECT title FROM units WHERE course_id = ?1 AND status = 'ready' GROUP BY title ORDER BY MIN(idx)", [course_id]).map_err(err)?
+    };
+    import::sheet_command(&c.ai, text, &titles, true).map_err(err)
 }
 
 #[derive(Deserialize)]
@@ -2788,6 +2907,62 @@ mod tests {
         let sheet: Option<String> = c.db.lock().unwrap().query_row("SELECT sheet FROM units WHERE id = 30", [], |r| r.get(0)).unwrap();
         assert_eq!(sheet, None);
         assert!(run(&c, &crate::LOCAL, "sheet_part", json!({ "unitId": unit })).is_err()); // KI fehlt im Test
+    }
+
+    #[test]
+    fn sheet_knowledge_only_once_with_abbreviations() {
+        use serde_json::json;
+        let dir = tmp("sheet-clean");
+        let c = core(&dir);
+        let (course, unit, ..) = seed(&c);
+        c.db.lock().unwrap().execute_batch(
+            "UPDATE units SET exam = '[\"Nachfrage\"]', source_text = 'Human-Centered Design (HCD) stellt den Menschen ins Zentrum.',
+               sheet = '{\"kern\":\"Dieses Material erklärt die Nachfrage.\",\"punkte\":[\"Komplementärgut: Ein Gut, das zusammen mit einem anderen genutzt wird\"],\"folge\":[]}'
+               WHERE id = 30;
+             INSERT INTO units(id, course_id, document_id, idx, page_from, page_to, title, source_text, status)
+               VALUES(32, 10, 20, 1, 4, 4, 'Designansätze', 'User-Centered Design (UCD) fragt die Nutzer.', 'ready');
+             INSERT INTO terms(unit_id, term, definition) VALUES
+               (30, 'HCD', 'Ansatz, der den Menschen ins Zentrum stellt, etwa bei Apps.'),
+               (30, 'Komplementärgut', 'Ein Gut, das zusammen mit einem anderen genutzt wird, etwa Drucker und Tinte.'),
+               (32, 'HCD', 'Ansatz, der den Menschen ins Zentrum stellt.');
+             INSERT INTO questions(id, unit_id, kind, prompt, options, answer, why, level, groups) VALUES
+               (44, 30, 'sort', 'Erstelle die SWOT für das Café Bohne.', '[]', '', '', 2, '[{\"name\":\"Stärken\",\"items\":[\"Guter Kaffee\"]}]'),
+               (45, 30, 'mc', 'Der Preis für Tinte steigt. Was passiert mit der Nachfrage nach Druckern?', '[]', 'Sie sinkt', 'Drucker und Tinte sind Komplemente.', 3, '[]'),
+               (46, 32, 'mc', 'Wer steht bei UCD im Mittelpunkt?', '[]', 'Die Nutzer', '', 1, '[]');
+             INSERT INTO progress(user_id, question_id, box, wrong) VALUES(1, 45, 1, 1), (1, 46, 4, 0), (2, 45, 1, 1);",
+        )
+        .unwrap();
+        run(&c, &crate::LOCAL, "update_course", json!({ "id": course, "name": "Mikro", "share": "all" })).unwrap();
+        let sheet = |who: &Who| run(&c, who, "sheet", json!({ "courseId": course })).unwrap();
+        let s = sheet(&U2);
+        let (u30, u32) = (&s["units"][0], &s["units"][1]);
+        assert!(u30.get("summary").is_none());
+        // Satz über das Material fällt weg; der KI-Punkt sagt schon, was der Begriff sagt → Begriff weg
+        assert_eq!(u30["points"]["kern"], "");
+        let terms = |u: &Value| u["terms"].as_array().unwrap().iter().map(|t| format!("{}: {}", t["term"].as_str().unwrap(), t["definition"].as_str().unwrap())).collect::<Vec<_>>();
+        assert_eq!(terms(u30), vec!["Human-Centered Design (HCD): Ansatz, der den Menschen ins Zentrum stellt."]);
+        // Derselbe Begriff in der zweiten Einheit zählt nicht noch einmal; UCD steht in keinem Begriff → eigener Eintrag
+        assert_eq!(terms(u32), vec!["UCD: User-Centered Design"]);
+        // Szenario-Matrix fehlt, die Anwendungsfrage wird zu ihrem Prinzip
+        let qs: Vec<(String, String)> = u30["questions"].as_array().unwrap().iter().map(|q| (q["kind"].as_str().unwrap().into(), q["prompt"].as_str().unwrap().into())).collect();
+        assert!(qs.contains(&("fact".into(), "Drucker und Tinte sind Komplemente.".into())));
+        assert!(!qs.iter().any(|(k, _)| k == "sort"));
+
+        // Eigene Fassung nur für mich; Zurücksetzen holt die gemeinsame
+        c.db.lock().unwrap().execute("INSERT INTO sheet_mine(user_id, unit_id, points) VALUES(1, 30, '{\"kern\":\"Meine Fassung zur Nachfrage.\",\"punkte\":[],\"folge\":[]}')", []).unwrap();
+        let mine = sheet(&crate::LOCAL);
+        assert_eq!((mine["units"][0]["points"]["kern"].as_str(), mine["units"][0]["mine"].as_bool()), (Some("Meine Fassung zur Nachfrage."), Some(true)));
+        assert_eq!((sheet(&U2)["units"][0]["mine"].as_bool(), sheet(&U2)["units"][0]["points"]["kern"].as_str()), (Some(false), Some("")));
+        assert_eq!(run(&c, &crate::LOCAL, "sheet_part", json!({ "unitId": unit, "reset": true })).unwrap()["kern"], "");
+        assert_eq!(sheet(&crate::LOCAL)["units"][0]["mine"], false);
+        // Neue Fassung mit Wunsch braucht die KI (fehlt im Test)
+        assert!(run(&c, &crate::LOCAL, "sheet_part", json!({ "unitId": unit, "wish": "nur Formeln" })).is_err());
+
+        // KI-Auftrag: Länge, Rechte, ohne KI ein Fehler
+        let command = |who: &Who, course: i64, text: &str| run(&c, who, "sheet_command", json!({ "courseId": course, "text": text }));
+        assert_eq!(command(&crate::LOCAL, course, "x").unwrap_err(), "Schreib der KI in 2 bis 300 Zeichen, was sie ändern soll.");
+        assert_eq!(command(&U3, 99, "ergänze HCD").unwrap_err(), DENIED);
+        assert!(command(&crate::LOCAL, course, "ergänze HCD").unwrap_err().contains("KI"));
     }
 
     #[test]

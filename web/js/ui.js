@@ -196,7 +196,12 @@ export function flip(els, mutate, ms = 240) {
  * Zoom 1 = eingepasst in die Breite und in `maxH` der Fensterhöhe, mit `fill` in die Höhe, die das Layout dem Rahmen gibt.
  * `start(grundbreite)` → Zoom nach dem Laden. `bar` (−, 100 %, +) darf der Aufrufer woanders einhängen.
  */
-export function zoomable(stage, img, { maxH = 0.6, fill = false, start } = {}) {
+/**
+ * Zoom mit Knöpfen, Pinch und Strg+Mausrad. Standard: ein Bild (`img`), die Bühne bekommt die Breite.
+ * Ohne Bild: `ratio()` = Breite/Höhe, `resize(px)` setzt die Größe selbst (z. B. CSS-zoom), `fitWidth` passt in die Breite ein.
+ * Nach neuem Inhalt `refit()` aufrufen.
+ */
+export function zoomable(stage, img, { maxH = 0.6, fill = false, start, ratio, resize, fitWidth = false } = {}) {
   const frame = h("div.figure-wrap", stage);
   const minus = h("button.icon-btn", { type: "button", "aria-label": "Verkleinern" }, icon("magnifying-glass-minus"));
   const pct = h("button.zoom-pct.num", { type: "button", "aria-label": "Bild einpassen" }, "100 %");
@@ -210,9 +215,9 @@ export function zoomable(stage, img, { maxH = 0.6, fill = false, start } = {}) {
 
   const fit = () => {
     size = `${frame.clientWidth}x${fill ? frame.clientHeight : innerHeight}`;
-    const ratio = img.naturalWidth / img.naturalHeight || 1;
+    const r = ratio ? ratio() : img.naturalWidth / img.naturalHeight || 1;
     const room = fill ? frame.clientHeight - 28 : innerHeight * maxH; // 28 = Innenabstand des Rahmens
-    base = Math.max(120, Math.min(frame.clientWidth - 28, room * ratio));
+    base = fitWidth ? Math.max(120, frame.clientWidth - 28) : Math.max(120, Math.min(frame.clientWidth - 28, room * r));
   };
   /** Zoom setzen; der Punkt (x, y) im Fenster bleibt dabei unter Finger bzw. Mauszeiger stehen. */
   function set(next, x, y) {
@@ -225,7 +230,8 @@ export function zoomable(stage, img, { maxH = 0.6, fill = false, start } = {}) {
     const fy = (py - old.top) / (old.height || 1);
     z = Math.min(4, Math.max(1, next || 1));
     frame.classList.toggle("zoomed", z > 1.01);
-    stage.style.width = `${Math.round(base * z)}px`;
+    if (resize) resize(base * z);
+    else stage.style.width = `${Math.round(base * z)}px`;
     const now = stage.getBoundingClientRect();
     frame.scrollLeft += now.left + fx * now.width - px;
     frame.scrollTop += now.top + fy * now.height - py;
@@ -282,14 +288,20 @@ export function zoomable(stage, img, { maxH = 0.6, fill = false, start } = {}) {
     fit();
     set(start?.(base) ?? 1);
   };
-  img.addEventListener("load", load);
-  if (img.complete && img.naturalWidth) requestAnimationFrame(load);
+  img?.addEventListener("load", load);
+  if (img?.complete && img.naturalWidth) requestAnimationFrame(load);
   // Drehen, Fenstergröße, Feedback-Leiste: neu einpassen, der Zoomfaktor bleibt.
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     const now = `${frame.clientWidth}x${fill ? frame.clientHeight : innerHeight}`;
-    if (frame.clientWidth && now !== size && img.naturalWidth) (fit(), set(z));
-  }).observe(frame);
-  return { el, frame, bar, set };
+    if (frame.clientWidth && now !== size && (!img || img.naturalWidth)) (fit(), set(z));
+  });
+  observer.observe(frame);
+  const refit = () => {
+    base = 0;
+    fit();
+    set(z);
+  };
+  return { el, frame, bar, set, refit, stop: () => observer.disconnect() };
 }
 
 export function countUp(el, to, ms = 700) {

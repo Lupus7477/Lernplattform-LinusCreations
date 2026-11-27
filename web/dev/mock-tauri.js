@@ -187,6 +187,7 @@ if (q.has("empty")) db.units = [];
 const visible = () => db.questions.filter((x) => !x.hidden);
 // Hilfsblatt: Kurztexte der KI je Einheit (wie units.sheet); zuletzt falsch beantwortet = diese Fragen
 const sheetParts = new Map();
+const sheetMine = new Map(); // eigene Fassungen („fasse … neu zusammen“), wie sheet_mine
 const WRONG = new Set([5, 6, 11, 14]);
 let user = q.has("server") && !q.has("login") ? { name: "Alex", admin: true } : null;
 const sessions = [
@@ -618,10 +619,10 @@ const handlers = {
           {
             id: u.id,
             title: u.title,
-            summary: u.summary,
             core: !!u.exam?.length || seen.some((x) => x.marked),
             weak: seen.length ? seen.reduce((t, x) => t + weak(x), 0) / seen.length : 0.7,
-            points: sheetParts.get(u.id) ?? null,
+            points: sheetMine.get(u.id) ?? sheetParts.get(u.id) ?? null,
+            mine: sheetMine.has(u.id),
             terms: db.terms.filter((t) => t.unit_id === u.id).map(({ term, definition }) => ({ term, definition })),
             questions: seen
               .filter((x) => ["order", "sort", "label"].includes(x.kind) || WRONG.has(x.id))
@@ -632,18 +633,38 @@ const handlers = {
     const units = q.has("dense") ? [1, 2, 3, 4, 5, 6].flatMap((n) => base.map((u) => ({ ...u, id: u.id * 100 + n, title: n > 1 ? `${u.title} ${n}` : u.title }))) : base;
     return { units, pending: db.units.filter((u) => u.course_id === courseId && u.status === "pending").length };
   },
-  sheet_part: async ({ unitId }) => {
-    await new Promise((r) => setTimeout(r, 400));
+  // Wie api::sheet_part: wish = eigene Fassung, reset = sie löschen
+  sheet_part: async ({ unitId, wish, reset }) => {
     const id = unitId > 99 ? Math.floor(unitId / 100) : unitId;
-    const u = db.units.find((x) => x.id === id);
+    if (reset) sheetMine.delete(id);
+    if (!wish && sheetParts.has(id)) return sheetParts.get(id);
+    await new Promise((r) => setTimeout(r, 400));
     const terms = db.terms.filter((t) => t.unit_id === id);
     const p = {
-      kern: u.summary,
-      punkte: terms.slice(0, 4).map((t) => `${t.term}: ${t.definition}`),
+      kern: terms[0] ? `${terms[0].term}: ${terms[0].definition}` : "",
+      punkte: (wish ? terms.slice(1, 2) : terms.slice(1, 4)).map((t) => `${t.term}: ${t.definition}`),
       folge: id === 2 ? ["Preis zu hoch", "Angebotsüberschuss", "Verkäufer senken den Preis", "Gleichgewicht"] : [],
     };
-    sheetParts.set(id, p);
+    (wish ? sheetMine : sheetParts).set(id, p);
     return p;
+  },
+  // Wie api::sheet_command, nur mit Wortsuche statt KI: „ergänze X und entferne Y, fasse Z kürzer zusammen“
+  sheet_command: async ({ text }) => {
+    if (text.trim().length < 2 || text.trim().length > 300) throw "Schreib der KI in 2 bis 300 Zeichen, was sie ändern soll.";
+    await new Promise((r) => setTimeout(r, 500));
+    return text
+      .split(/\s+und\s+|[,;]/)
+      .map((part) => {
+        const p = part.trim();
+        const tun = /entfern|streich|lösch|remove|delete/i.test(p) ? "entfernen" : /fass|neu|kürzer|zusammen|rewrite|shorter/i.test(p) ? "neu" : "ergaenzen";
+        const thema = p
+          .replace(/^(bitte\s+)?(ergänze|ergänz|füge|add|entferne|streiche|lösche|remove|fasse|fass|rewrite)\s+/i, "")
+          .replace(/^(das|die|den|der|the)\s+/i, "")
+          .replace(/\s+(neu|kürzer|hinzu|weg|zusammen|shorter)(\s+(neu|zusammen))*$/i, "")
+          .trim();
+        return { tun, thema: tun === "neu" && !thema ? "alle" : thema, wunsch: tun === "neu" ? p : "" };
+      })
+      .filter((a) => a.thema);
   },
   // Wie api::sheet_topic: nur was im Kurs steht (hier: Titel, Zusammenfassung, Begriffe), sonst ohne KI „nicht gefunden“
   sheet_topic: async ({ courseId, topic }) => {

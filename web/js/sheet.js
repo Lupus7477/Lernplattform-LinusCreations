@@ -3,7 +3,7 @@
 // Die KI schreibt nur Kurztexte je Einheit (der Kern prüft sie am Material). Gesetzt wird durch Messen und Packen:
 // größte Schrift, bei der der Prüfungsstoff passt, dann nach Wichtigkeit auffüllen, bis jede Spalte voll ist.
 import { call } from "./api.js";
-import { h, icon, pref, segmented, toast } from "./ui.js";
+import { h, icon, pref, segmented, toast, zoomable } from "./ui.js";
 import { state, subscribe } from "./state.js";
 import { fail } from "./report.js";
 
@@ -51,10 +51,20 @@ function loadExtras(courseId) {
   const ok = (p) => p && typeof p.kern === "string" && Array.isArray(p.punkte) && Array.isArray(p.folge);
   return loadList(`sheet-extra:${courseId}`)
     .filter((x) => typeof x?.topic === "string")
-    .map((x) => (typeof x.found === "boolean" && (!x.found || ok(x.points)) ? { topic: x.topic, found: x.found, points: x.found ? x.points : null } : { topic: x.topic, found: null, points: null }));
+    .map((x) => ({
+      topic: x.topic,
+      wish: typeof x.wish === "string" ? x.wish : "",
+      ...(typeof x.found === "boolean" && (!x.found || ok(x.points)) ? { found: x.found, points: x.found ? x.points : null } : { found: null, points: null }),
+    }));
 }
 
-const sameTopic = (a, b) => a.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") === b.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+const compact = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+const sameTopic = (a, b) => compact(a) === compact(b);
+/** Meint der KI-Auftrag dieses Thema? Gleich oder (ab 4 Zeichen) im anderen enthalten. */
+const meant = (title, thema) => {
+  const [a, b] = [compact(title), compact(thema)];
+  return a === b || (b.length >= 4 && a.includes(b)) || (a.length >= 4 && b.includes(a));
+};
 
 export async function render(arg) {
   const courseId = Number(arg);
@@ -90,11 +100,15 @@ export async function render(arg) {
   let stopped = false;
 
   const preview = h("div.sheet-pages", { role: "region", "aria-label": "Vorschau des Hilfsblatts" });
+  // Vorschau auf Bildschirmbreite eingepasst, mit Knöpfen, zwei Fingern oder Strg+Mausrad größer (gedruckt immer in echter Größe)
+  const zoomer = zoomable(preview, null, { fitWidth: true, maxH: 0.85, ratio: () => 210 / 297, resize: (px) => preview.style.setProperty("zoom", String(px / PAGE_W)) });
+  zoomer.el.classList.add("sheet-zoom");
   const progress = h("div");
   const fitHint = h("p.hint", { role: "status" });
   const fieldList = h("div.sheet-fields");
   const extraList = h("div.hint-chips");
   const struckBox = h("div.stack.sheet-struck");
+  const mineBox = h("div.stack");
   let refocus = false; // nach Streichen per Tastatur: Fokus zurück in die Vorschau, statt ihn mit dem Baustein zu verlieren
 
   let seq = 0;
@@ -117,7 +131,7 @@ export async function render(arg) {
       return;
     }
     preview.replaceChildren(...out.pages);
-    zoom();
+    zoomer.refit();
     if (refocus) {
       refocus = false;
       preview.focus({ preventScroll: true });
@@ -134,10 +148,6 @@ export async function render(arg) {
     clearTimeout(drawTimer);
     drawTimer = setTimeout(draw, ms);
   };
-
-  // Vorschau auf Bildschirmbreite verkleinern (gedruckt wird immer in echter Größe)
-  const zoom = () => preview.style.setProperty("zoom", String(Math.min(1, (preview.parentElement?.clientWidth || PAGE_W) / PAGE_W)));
-  const resize = new ResizeObserver(zoom);
 
   function drawFields() {
     const save = () => {
@@ -178,6 +188,14 @@ export async function render(arg) {
     drawStruck();
     drawSoon(0);
   }
+  function strike(items) {
+    const fresh = items.filter((x) => !struck.some((y) => y.key === x.key));
+    struck.push(...fresh);
+    saveStruck();
+    drawStruck();
+    drawSoon(0);
+    return fresh.length;
+  }
   function strikeFrom(e) {
     const el = e.target.closest?.(".sa[data-key]");
     if (!el || !preview.contains(el)) return;
@@ -187,11 +205,7 @@ export async function render(arg) {
       refocus = true;
     }
     const { key, label } = el.dataset;
-    if (struck.some((x) => x.key === key)) return;
-    struck.push({ key, label });
-    saveStruck();
-    drawStruck();
-    drawSoon(0);
+    if (!strike([{ key, label }])) return;
     toast(key.includes("|") ? "Gestrichen" : `Thema „${short(label, 32)}“ gestrichen`, { action: "Rückgängig", onAction: () => restore(key) });
   }
   preview.tabIndex = -1;
@@ -264,7 +278,7 @@ export async function render(arg) {
       writing = x;
       drawExtras();
       try {
-        const r = await call("sheet_topic", { courseId, topic: x.topic });
+        const r = await call("sheet_topic", { courseId, topic: x.topic, wish: x.wish || null });
         Object.assign(x, { found: r.found, points: r.points });
         saveExtras();
         drawSoon(0);
@@ -280,26 +294,28 @@ export async function render(arg) {
   }
   drawExtras();
 
-  // Fehlende Kurztexte der Prüfungsthemen nacheinander schreiben lassen; das Blatt wächst nach jedem mit
+  // Fehlende Kurztexte der Prüfungsthemen nacheinander schreiben lassen; das Blatt wächst nach jedem mit.
+  // Mit `wish` (KI-Auftrag „fasse … neu zusammen“): diese Einheiten neu, als eigene Fassung nur für mich.
   let busy = false;
-  async function generate() {
-    if (busy || stopped || state.ai?.state !== "ready") return;
-    const todo = data.units.filter((u) => u.core && !u.points).map((u) => u.id);
-    if (!todo.length) return;
+  async function generate(ids = null, wish = "") {
+    if (busy || stopped || state.ai?.state !== "ready") return false;
+    const todo = ids ?? data.units.filter((u) => u.core && !u.points).map((u) => u.id);
+    if (!todo.length) return true;
     busy = true;
     let failed = 0;
     let last;
     const bar = h("i", { style: { "--p": "0" } });
     const count = h("span.muted");
-    progress.replaceChildren(h("div.notice", { role: "status" }, icon("sparkle"), h("b", "Die KI fasst deine Prüfungsthemen zusammen"), count, h("div.bar", bar)));
+    const what = wish ? "Die KI fasst neu zusammen" : "Die KI fasst deine Prüfungsthemen zusammen";
+    progress.replaceChildren(h("div.notice", { role: "status" }, icon("sparkle"), h("b", what), count, h("div.bar", bar)));
     for (const [i, id] of todo.entries()) {
       if (stopped) break;
       count.textContent = `${i + 1} von ${todo.length}. Du kannst schon drucken, die Kurztexte kommen dazu.`;
       bar.style.setProperty("--p", String(i / todo.length));
       try {
-        const p = await call("sheet_part", { unitId: id });
+        const p = await call("sheet_part", { unitId: id, wish: wish || null });
         const u = data.units.find((x) => x.id === id);
-        if (u) u.points = p;
+        if (u) Object.assign(u, { points: p, mine: !!wish || u.mine });
         drawSoon(0);
       } catch (e) {
         failed++;
@@ -309,6 +325,107 @@ export async function render(arg) {
     busy = false;
     progress.replaceChildren();
     if (failed === todo.length && !stopped) fail(last);
+    await reload(); // der Kern entdoppelt auch die neuen Texte
+    return true;
+  }
+  async function reload() {
+    if (stopped) return;
+    try {
+      data = await call("sheet", { courseId });
+      sizes = await imageSizes(data.units);
+    } catch {
+      return;
+    }
+    drawMine();
+    drawSoon(0);
+  }
+
+  // ---------- Eigene Fassungen („fasse … neu zusammen“): nur für mich, mit Zurücksetzen ----------
+  function drawMine() {
+    const mine = data.units.filter((u) => u.mine);
+    mineBox.replaceChildren(
+      ...(mine.length
+        ? [
+            h("b", "Deine Fassungen"),
+            h(
+              "div.hint-chips",
+              mine.map((u) =>
+                h("button.hint-chip", { type: "button", "aria-label": `Eigene Fassung von „${u.title}“ zurücksetzen`, onclick: () => resetMine(u) }, icon("arrow-clockwise"), h("span", u.title)),
+              ),
+            ),
+            h("span.hint", "Antippen holt den gemeinsamen Text zurück."),
+          ]
+        : []),
+    );
+  }
+  async function resetMine(u) {
+    try {
+      Object.assign(u, { points: await call("sheet_part", { unitId: u.id, reset: true }), mine: false });
+    } catch (e) {
+      return fail(e);
+    }
+    await reload();
+  }
+  drawMine();
+
+  // ---------- KI-Auftrag: in eigenen Worten (jede Sprache), die KI zerlegt ihn, der Code führt aus ----------
+  const askInput = h("textarea.input", { id: "sheet-ask", rows: 2, maxlength: 300, placeholder: "z. B. Ergänze das Wasserfallmodell, streich die Beispiele zu SWOT und fass Elastizität kürzer zusammen" });
+  const askBtn = h("button.btn.secondary", { type: "submit" }, icon("sparkle"), "Ausführen");
+  const askResult = h("ul.sheet-ask", { "aria-live": "polite" });
+  const askForm = h("form.stack", { onsubmit: (e) => (e.preventDefault(), ask()) }, askInput, h("div.row", askBtn));
+  askInput.addEventListener("keydown", (e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && (e.preventDefault(), ask()));
+  async function ask() {
+    const text = askInput.value.trim();
+    if (text.length < 2) return askInput.focus();
+    if (state.ai?.state !== "ready") return toast("Die KI ist noch nicht bereit. Sobald sie geladen ist, kannst du ihr Aufträge geben.");
+    askBtn.disabled = true;
+    askResult.replaceChildren(h("li.muted", "Die KI liest deinen Auftrag …"));
+    let actions;
+    try {
+      actions = await call("sheet_command", { courseId, text });
+    } catch (e) {
+      askResult.replaceChildren();
+      askBtn.disabled = false;
+      return fail(e);
+    }
+    askBtn.disabled = false;
+    askInput.value = "";
+    askResult.replaceChildren(...(actions.length ? actions.map((a) => h("li", act(a, text))) : [h("li", "Das konnte die KI nicht zuordnen. Schreib es anders, z. B. „Ergänze …“, „Entferne …“ oder „Fasse … neu zusammen“.")]));
+  }
+  /** Einen Auftrag ausführen; Rückgabe = Zeile für das Ergebnis. Alles lässt sich über die Chips oben zurückholen. */
+  function act(a, text) {
+    const unit = a.thema && a.thema !== "alle" ? data.units.find((u) => meant(u.title, a.thema)) : null;
+    const extra = a.thema ? extras.find((x) => meant(x.topic, a.thema)) : null;
+    if (a.tun === "ergaenzen") {
+      if (extra) return `„${extra.topic}“ steht schon in der Liste.`;
+      if (extras.length >= MAX_EXTRAS) return `Höchstens ${MAX_EXTRAS} ergänzte Themen. Entferne erst eins.`;
+      extras.push({ topic: a.thema, wish: "", found: null, points: null });
+      saveExtras();
+      drawExtras();
+      writeExtras();
+      return `Ergänzt: „${a.thema}“. Die KI sucht es in deinen Skripten.`;
+    }
+    if (a.tun === "entfernen") {
+      if (extra) return removeExtra(extra), `Entfernt: „${extra.topic}“`;
+      if (unit) return strike([{ key: `u:${unit.id}`, label: unit.title }]), `Gestrichen: das Thema „${unit.title}“`;
+      const key = compact(a.thema);
+      // Grafiken nicht: eine Beschriftung im Bild ist kein Grund, das ganze Bild zu streichen (per Klick geht es trotzdem)
+      const hits = key.length < 3 ? [] : atomsOf(data.units, sizes, extras).filter((x) => x.el.dataset.key.includes("|") && !x.el.matches(".sa-fig") && compact(x.el.textContent).includes(key));
+      const n = strike(hits.map((x) => ({ key: x.el.dataset.key, label: x.el.dataset.label })));
+      return n ? `Gestrichen: ${n === 1 ? "ein Baustein" : `${n} Bausteine`} zu „${a.thema}“` : `Zu „${a.thema}“ steht nichts auf dem Blatt.`;
+    }
+    const wish = a.wunsch || text;
+    if (extra) {
+      Object.assign(extra, { wish, found: null, points: null });
+      saveExtras();
+      drawExtras();
+      writeExtras();
+      return `Wird neu zusammengefasst: „${extra.topic}“`;
+    }
+    const ids = unit ? [unit.id] : a.thema === "alle" || !a.thema ? data.units.filter((u) => u.core).map((u) => u.id) : [];
+    if (!ids.length) return `Kein Thema „${a.thema}“ gefunden.`;
+    generate(ids, wish).then((started) => started || toast("Die KI ist gerade beschäftigt. Versuch es gleich noch einmal."));
+    return unit ? `Wird neu zusammengefasst, nur für dich: „${unit.title}“` : `Alle Prüfungsthemen werden neu zusammengefasst, nur für dich (${ids.length}).`;
   }
 
   const print = () => {
@@ -343,6 +460,13 @@ export async function render(arg) {
       extraList,
       h("span.hint", "Themen, die du sicher auf dem Blatt haben willst, z. B. weil du sie immer vergisst. Die KI schreibt sie aus deinen Skripten. Was dort nicht steht, kommt nicht aufs Blatt."),
     ),
+    h(
+      "div.field",
+      h("label", { for: "sheet-ask" }, "Sag der KI, was sie ändern soll"),
+      askForm,
+      askResult,
+      h("span.hint", "In deinen Worten, auch in einer anderen Sprache: ergänzen, entfernen oder neu zusammenfassen. Neu Zusammengefasstes gilt nur für dich."),
+    ),
   );
 
   const actions = canPrint()
@@ -354,8 +478,7 @@ export async function render(arg) {
     : h("div.notice", icon("file-pdf"), h("b", "Drucken geht am PC"), h("span.muted", "Öffne das Hilfsblatt in der PC-App oder im Browser über deinen Server. Die Handy-App kann nicht drucken."));
 
   const strikeHint = h("p.hint", "Brauchst du etwas nicht? Klick im Blatt darauf. Ein Titel streicht das ganze Thema, die Lücke füllt sich mit dem nächsten Stoff.");
-  const view = h("div.page.sheet-view", back, head, settings, progress, actions, fitHint, struckBox, strikeHint, preview);
-  resize.observe(view);
+  const view = h("div.page.sheet-view", back, head, settings, progress, actions, fitHint, mineBox, struckBox, strikeHint, zoomer.el);
 
   const unsubscribe = subscribe(async (kind, id) => {
     if (kind === "ai") {
@@ -365,20 +488,14 @@ export async function render(arg) {
     }
     // Der Hintergrund-Worker hat Kurztexte geschrieben oder Einheiten zugeordnet
     if (kind === "course-updated" && (id == null || id === courseId) && !busy) {
-      try {
-        data = await call("sheet", { courseId });
-        sizes = await imageSizes(data.units);
-      } catch {
-        return;
-      }
-      drawSoon();
+      await reload();
       generate();
     }
   });
   view.cleanup = () => {
     stopped = true;
     clearTimeout(drawTimer);
-    resize.disconnect();
+    zoomer.stop();
     unsubscribe();
   };
 
@@ -411,7 +528,7 @@ async function imageSizes(units) {
 
 const mark = (t) => h("mark", t);
 
-/** Stolperstelle als fertiger Satz mit der richtigen Antwort im Textmarker. */
+/** Stolperstelle als fertiger Satz mit der richtigen Antwort im Textmarker (bei `fact` nur das Prinzip). */
 function stolperEl(q) {
   let body;
   if (q.kind === "fill_blank") {
@@ -419,6 +536,7 @@ function stolperEl(q) {
     body = [a, mark(q.answer), b];
   } else if (q.kind === "cloze") body = q.prompt.split(/\[([^\]]*)\]/).map((t, i) => (i % 2 ? mark(t) : t));
   else if (q.kind === "true_false") body = q.answer === "Richtig" ? [q.prompt, " ", mark("Stimmt.")] : [mark("Falsch:"), ` „${q.prompt}“`, q.why ? ` ${q.why}` : ""];
+  else if (q.kind === "fact") body = [q.prompt]; // Prinzip hinter einer Anwendungsfrage, ohne das Beispiel
   else body = [q.prompt, " ", mark(q.answer)];
   return h("p.sa.sa-stolper", body);
 }
@@ -436,46 +554,20 @@ function matrixEl(u, q) {
   );
 }
 
-/** Grafik mit nummerierten Punkten an den Stellen der (im Bild übermalten) Beschriftungen. Hochkant: Legende daneben mit Linien. */
+/** Grafik wie in der Lösung: jede Beschriftung steht wieder an ihrer Stelle im Bild (dort hat der Import sie übermalt). */
 function figureEl(u, q, size) {
-  const ar = size.w / size.h;
-  const spots = q.spots.map((s) => ({ label: s.label, x: s.x + s.w / 2, y: s.y + s.h / 2 })).sort((a, b) => a.y - b.y || a.x - b.x);
   return h(
-    `figure.sa.sa-fig.${ar < 1.25 ? "side" : "below"}${q.wrong ? ".is-wrong" : ""}`,
+    `figure.sa.sa-fig${q.wrong ? ".is-wrong" : ""}`,
     h("figcaption.sa-ftitle", u.title),
     h(
-      "div.sa-fig-body",
-      h(
-        "div.sa-fig-img",
-        { style: { "--ar": String(ar) } },
-        h("img", { src: q.image, alt: `Grafik zu ${u.title}` }),
-        spots.map((s, i) => h("span.sa-pin", { "aria-hidden": "true", style: { left: `${s.x * 100}%`, top: `${s.y * 100}%` } }, String(i + 1))),
+      "div.sa-fig-img",
+      { style: { "--ar": String(size.w / size.h) } },
+      h("img", { src: q.image, alt: `Grafik zu ${u.title}` }),
+      q.spots.map((sp) =>
+        h("span.sa-lbl", { style: { left: `${sp.x * 100}%`, top: `${sp.y * 100}%`, width: `${sp.w * 100}%`, height: `${sp.h * 100}%`, "--h": String(sp.h) } }, h("span", sp.label)),
       ),
-      h("ol.sa-legend", spots.map((s) => h("li", s.label))),
     ),
   );
-}
-
-/** Linien von jedem Punkt zu seinem Legendeneintrag (nur „daneben“). Gemessen in echter Größe, daher vor dem Verkleinern. */
-function leaders(fig) {
-  const NS = "http://www.w3.org/2000/svg";
-  const box = fig.getBoundingClientRect();
-  const items = fig.querySelectorAll(".sa-legend li");
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("class", "sa-leads");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("width", String(box.width));
-  svg.setAttribute("height", String(box.height));
-  fig.querySelectorAll(".sa-pin").forEach((pin, i) => {
-    const a = pin.getBoundingClientRect();
-    const b = items[i]?.getBoundingClientRect();
-    if (!b) return;
-    const line = document.createElementNS(NS, "line");
-    const y2 = b.top + a.height / 2 - box.top;
-    for (const [k, v] of Object.entries({ x1: a.right - box.left, y1: a.top + a.height / 2 - box.top, x2: b.left - box.left - 2, y2 })) line.setAttribute(k, v.toFixed(1));
-    svg.append(line);
-  });
-  fig.append(svg);
 }
 
 /** Zum Streichen: Schlüssel und Name am Element. Die geklonten Spalten der Vorschau erben das. */
@@ -500,12 +592,13 @@ function atomsOf(units, sizes, extras = [], struck = new Set()) {
   const atoms = [];
   const added = extras
     .filter((x) => x.points && (x.points.kern || x.points.punkte.length || x.points.folge.length))
-    .map((x) => ({ id: `x:${x.topic}`, title: x.topic, summary: "", core: true, extra: true, weak: 1, points: x.points, terms: [], questions: [] }));
+    .map((x) => ({ id: `x:${x.topic}`, title: x.topic, core: true, extra: true, weak: 1, points: x.points, terms: [], questions: [] }));
   for (const u of [...added, ...[...units].sort((a, b) => b.core - a.core)]) {
     const unitKey = u.extra ? u.id : `u:${u.id}`;
     if (struck.has(unitKey)) continue;
     const base = (u.extra ? 20 : u.core ? 10 : 0) + u.weak;
-    const headEl = strikable(h("div.sa.sa-head", h("h2", u.title), u.points?.kern || u.summary ? h("p.sa-kern", u.points?.kern || u.summary) : null), unitKey, u.title, "Thema");
+    // Nur Titel und Kernsatz der KI: die Zusammenfassung der Einheit beschreibt das Material („Dieses Material erklärt …“)
+    const headEl = strikable(h("div.sa.sa-head", h("h2", u.title), u.points?.kern ? h("p.sa-kern", u.points.kern) : null), unitKey, u.title, "Thema");
     const head = { el: headEl, unit: u.id, core: u.core, prio: base + 5, kind: "head", keep: true };
     head.cont = strikable(h("p.sa.sa-cont", `${u.title} (Forts.)`), unitKey, u.title, "Thema");
     atoms.push(head);
@@ -523,11 +616,8 @@ function atomsOf(units, sizes, extras = [], struck = new Set()) {
       else if (q.kind === "sort" && q.groups.length) put(matrixEl(u, q), q.wrong ? 4 : 2, true);
       else if (q.kind === "order" && q.options.length) put(chainEl(q.options, q.wrong), q.wrong ? 4 : 2);
     }
-    // Beginnt ein KI-Punkt schon mit dem Begriff, steht seine Erklärung dort
-    const said = (u.points?.punkte ?? []).map((t) => t.toLowerCase());
-    u.terms
-      .filter((t) => !said.some((p) => p.startsWith(t.term.toLowerCase())))
-      .forEach((t, i) => put(h("p.sa.sa-term", h("b", t.term), " ", t.definition), i < 3 ? 2 : 1));
+    // Dopplungen mit Punkten, Stolperstellen und anderen Einheiten hat der Kern schon entfernt (api::sheet_dedupe)
+    u.terms.forEach((t, i) => put(h("p.sa.sa-term", h("b", t.term), " ", t.definition), i < 3 ? 2 : 1));
   }
   return atoms;
 }
@@ -716,7 +806,6 @@ async function typeset(units, N, fields, sizes, extras, struck) {
     const { m, cols, dropped } = choose(atoms, meas, N);
     meas.apply(m.s);
     meas.page.style.setProperty("--fig-max", `${m.figMax.toFixed(1)}px`);
-    for (const fig of meas.page.querySelectorAll(".sa-fig.side")) leaders(fig);
     const colEls = cols.map((c) => columnEl(c, m));
     const style = { "--s": `${m.s}pt`, "--k": String(m.k), "--fig-max": `${m.figMax.toFixed(1)}px` };
     const pages = Array.from({ length: N }, (_, p) => h("section.sheet-page", { style }, headerEl(fields), h("div.sheet-cols", colEls.slice(p * m.k, (p + 1) * m.k))));

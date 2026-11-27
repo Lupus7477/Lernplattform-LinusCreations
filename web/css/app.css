@@ -3097,6 +3097,16 @@ textarea.input {
     margin-top: 6px;
   }
 }
+.sheet-zoom .zoom-bar {
+  order: -1; /* über den Seiten: bei mehreren Seiten sonst weit unten */
+}
+.sheet-zoom .figure-wrap {
+  background: var(--paper);
+}
+.sheet-zoom .sheet-pages {
+  flex: none;
+  margin: auto;
+}
 .sheet-pages {
   display: grid;
   justify-content: center;
@@ -3259,8 +3269,7 @@ textarea.input {
   font-weight: 700;
 }
 .sa-chain.is-wrong li,
-.sa-matrix.is-wrong b,
-.sa-fig.is-wrong .sa-legend li {
+.sa-matrix.is-wrong b {
   background: linear-gradient(transparent 30%, var(--hl) 30%, var(--hl) 94%, transparent 94%);
 }
 .sa-chain.is-wrong li {
@@ -3285,24 +3294,11 @@ textarea.input {
   font-stretch: 75%;
   color: var(--pen);
 }
-.sa-fig {
-  position: relative;
-}
-.sa-fig-body {
-  display: flex;
-  gap: 0.6em;
-}
-.sa-fig.below .sa-fig-body {
-  flex-direction: column;
-}
 .sa-fig-img {
   position: relative;
-  flex: none;
   aspect-ratio: var(--ar);
   width: min(100%, calc(var(--fig-max, 90mm) * var(--ar)));
-}
-.sa-fig.side .sa-fig-img {
-  width: min(58%, calc(var(--fig-max, 90mm) * var(--ar)));
+  container-type: size; /* cqh = Bildhöhe, für die Schrift der Beschriftungen */
 }
 .sa-fig-img img {
   position: absolute;
@@ -3311,62 +3307,22 @@ textarea.input {
   height: 100%;
   border-radius: 0.2em;
 }
-.sa-pin,
-.sa-legend li::before {
-  width: 1.55em;
-  height: 1.55em;
-  border-radius: 50%;
-  background: var(--pen);
-  color: #fff;
-  font: 700 0.75em/1.55em var(--font-text);
-  text-align: center;
-}
-.sa-pin {
+/* Beschriftung an ihrer Stelle im Bild, so groß wie das Original; zu lange Texte laufen mittig darüber hinaus */
+.sa-lbl {
   position: absolute;
-  transform: translate(-50%, -50%);
-  box-shadow: 0 0 0 0.12em #fff;
-}
-.sa-legend {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: pin;
   display: flex;
-  flex-direction: column;
-  gap: 0.15em;
+  align-items: center;
+  justify-content: center;
 }
-.sa-fig.side .sa-legend {
-  justify-content: space-around;
-  padding-left: 0.4em;
+.sa-lbl > span {
+  padding: 0 0.15em;
+  border-radius: 0.15em;
+  background: rgb(255 255 255 / 0.88);
+  font: 650 max(4.5pt, calc(var(--h) * 70cqh)) / 1.05 var(--font-text);
+  white-space: nowrap;
 }
-.sa-fig.below .sa-legend {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.15em 0.6em;
-}
-.sa-legend li {
-  position: relative;
-  padding-left: 1.4em;
-}
-.sa-legend li::before {
-  counter-increment: pin;
-  content: counter(pin);
-  position: absolute;
-  left: 0;
-  top: 0.05em;
-}
-.sa-leads {
-  position: absolute;
-  top: 0;
-  left: 0;
-  overflow: visible;
-  pointer-events: none;
-}
-.sa-leads line {
-  stroke: var(--pen);
-  stroke-width: 0.6;
+.sa-fig.is-wrong .sa-lbl > span {
+  background: var(--hl);
 }
 
 @media print {
@@ -3383,8 +3339,18 @@ textarea.input {
     min-height: 0;
   }
   body:has(.sheet-view) :is(.topbar, .tabbar, .toasts),
-  .sheet-view > :not(.sheet-pages) {
+  .sheet-view > :not(.sheet-zoom),
+  .sheet-zoom .zoom-bar {
     display: none !important;
+  }
+  .sheet-zoom,
+  .sheet-zoom .figure-wrap {
+    display: block;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: visible;
   }
   .sheet-view {
     display: block;

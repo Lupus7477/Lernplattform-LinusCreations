@@ -409,7 +409,8 @@ async fn rpc(State(s): State<Arc<Srv>>, ConnectInfo(peer): ConnectInfo<SocketAdd
     let (sess, _) = sess.unwrap();
     let who = Who { id: sess.user_id, admin: sess.admin };
     // Beliebiger Text an die KI, nicht zwischengespeichert: zählt wie eine Frage, sonst ließe sich das Modell dauerbelegen
-    if cmd == "sheet_topic" {
+    let wish = args.get("wish").and_then(Value::as_str).is_some_and(|w| !w.trim().is_empty());
+    if matches!(cmd.as_str(), "sheet_topic" | "sheet_command") || (cmd == "sheet_part" && wish) {
         if let Err(secs) = s.hourly.take(who.id, "ask", ASKS_PER_HOUR) {
             return too_many("Du hast die KI in der letzten Stunde sehr oft gefragt. Versuch es später noch einmal.", secs);
         }

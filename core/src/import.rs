@@ -430,8 +430,8 @@ fn ask_json_by<T: DeserializeOwned>(ai: &Ai, user: String, schema: &Value, max_t
     serde_json::from_str(&raw).map_err(|e| AiError::Failed(format!("Antwort unlesbar: {e}")))
 }
 
-/// Stoff einer Einheit für das Hilfsblatt. Leer = nichts davon stand so im Material (das Blatt nimmt dann die Zusammenfassung).
-#[derive(Deserialize, Serialize, Default, Debug, PartialEq)]
+/// Stoff einer Einheit für das Hilfsblatt. Leer = nichts davon stand so im Material.
+#[derive(Deserialize, Serialize, Default, Debug, PartialEq, Clone)]
 pub struct SheetPoints {
     pub kern: String,
     pub punkte: Vec<String>,
@@ -440,37 +440,207 @@ pub struct SheetPoints {
 }
 
 /// Die KI verdichtet eine Einheit für das Hilfsblatt; der Code behält nur, was im Material steht ([`clean_sheet`]).
-pub fn sheet_points(ai: &Ai, title: &str, text: &str, topics: &[String], now: bool) -> Result<SheetPoints, AiError> {
+/// `wish` = Wunsch aus dem KI-Auftrag am Blatt („nur Formeln“), leer = keiner.
+pub fn sheet_points(ai: &Ai, title: &str, text: &str, topics: &[String], wish: &str, now: bool) -> Result<SheetPoints, AiError> {
     let schema = json!({"type": "object", "required": ["kern", "punkte", "folge"], "properties": {
         "kern": {"type": "string", "maxLength": 140},
-        "punkte": {"type": "array", "minItems": 2, "maxItems": 5, "items": {"type": "string", "maxLength": 110}},
+        "punkte": {"type": "array", "minItems": 2, "maxItems": 6, "items": {"type": "string", "maxLength": 110}},
         "folge": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 45}}}});
     let focus = if topics.is_empty() { String::new() } else { format!("\nPrüfungsschwerpunkt: {}.", topics.join("; ")) };
+    let wish: String = wish.trim().chars().take(200).collect();
+    let wish = if wish.is_empty() { wish } else { format!("\nWunsch des Nutzers, beachte ihn, soweit das Material es hergibt: {wish}") };
     let text: String = text.chars().take(4500).collect();
     let user = format!(
         "Lernmaterial zum Thema „{title}“:\n<<<\n{text}\n>>>{focus}\n\n\
-         Schreibe den Inhalt für ein Hilfsblatt, das man in die Prüfung mitnehmen darf: knapp, im Stichpunkt-Stil, ohne Einleitung.\n\
-         - kern: der wichtigste Satz zu diesem Thema.\n\
-         - punkte: 2 bis 5 Fakten, die man in der Prüfung nachschlagen will: Definitionen, Formeln, Bedingungen, Unterschiede.\n\
-         - folge: Beschreibt das Material einen Ablauf oder eine Ursache-Wirkungs-Kette? Dann ihre 3 bis 6 Schritte in je wenigen Worten, sonst eine leere Liste.\n\
-         Nur was im Material steht."
+         Schreibe den Inhalt für einen Spickzettel, den man in die Prüfung mitnehmen darf. Nur Wissen zum Nachschlagen, im Stichpunkt-Stil.\n\
+         - kern: der wichtigste Merksatz, die zentrale Formel oder Definition zu diesem Thema.\n\
+         - punkte: 2 bis 6 Fakten zum Nachschlagen: Definitionen, Formeln mit der Bedeutung ihrer Zeichen, Bedingungen, Unterschiede, Merkregeln.\n\
+         - folge: Beschreibt das Material einen Ablauf, Phasen oder eine Ursache-Wirkungs-Kette? Dann ihre 3 bis 6 Schritte in je wenigen Worten, sonst eine leere Liste.\n\
+         Keine Beispiele, keine Einleitung, keine Sätze über das Material oder den Abschnitt. \
+         Fachbegriffe mit Abkürzung beim ersten Mal ausgeschrieben, so: „Human-Centered Design (HCD)“. Nur was im Material steht.{wish}"
     );
-    let r: SheetPoints = ask_json_by(ai, user, &schema, 450, now)?;
+    let r: SheetPoints = ask_json_by(ai, user, &schema, 520, now)?;
     Ok(clean_sheet(r, &text))
 }
 
-/// Jeder Satz muss aus dem Material stammen (wie der Klausur-Hinweis); Organisatorisches und Dopplungen fliegen raus.
-/// Ein Ablauf zählt nur ganz: 3 bis 6 verschiedene Schritte.
+/// Jeder Satz muss aus dem Material stammen (wie der Klausur-Hinweis); dazu [`polish_points`].
 pub fn clean_sheet(r: SheetPoints, text: &str) -> SheetPoints {
-    let tidy = |s: &str| s.trim().trim_start_matches(['-', '•', '*', '–']).trim().to_string();
-    let ok = |s: &str| hint_grounded(s, text) && !words(s).iter().any(|w| BANNED_WORDS.contains(&w.as_str()));
-    let kern = Some(tidy(&r.kern)).filter(|k| ok(k)).unwrap_or_default();
+    let p = polish_points(r);
+    let ok = |s: &str| hint_grounded(s, text);
+    SheetPoints {
+        kern: if ok(&p.kern) { p.kern } else { String::new() },
+        punkte: p.punkte.into_iter().filter(|s| ok(s)).collect(),
+        folge: if ok(&p.folge.join(" ")) { p.folge } else { vec![] },
+    }
+}
+
+/// Ohne Material prüfbar, daher auch für schon gespeicherte Texte: Beispiele und Meta-Sätze weg ([`polish`]), keine Dopplung
+/// innerhalb der Einheit. Ein Ablauf zählt nur ganz: 3 bis 6 verschiedene Schritte, ohne Organisatorisches.
+pub fn polish_points(r: SheetPoints) -> SheetPoints {
+    let kern = polish(&r.kern).unwrap_or_default();
     let mut seen = HashSet::from([normalize(&kern)]);
-    let punkte = r.punkte.iter().map(|p| tidy(p)).filter(|p| ok(p) && seen.insert(normalize(p))).collect();
-    let folge: Vec<String> = r.folge.iter().map(|s| tidy(s)).filter(|s| !s.is_empty()).collect();
+    let punkte = r.punkte.iter().filter_map(|p| polish(p)).filter(|p| seen.insert(normalize(p))).collect();
+    let folge: Vec<String> = r.folge.iter().map(|s| s.trim().trim_start_matches(['-', '•', '*', '–']).trim().to_string()).filter(|s| !s.is_empty()).collect();
     let mut steps = HashSet::new();
-    let whole = (3..=6).contains(&folge.len()) && folge.iter().all(|s| steps.insert(normalize(s))) && ok(&folge.join(" "));
+    let whole = (3..=6).contains(&folge.len())
+        && folge.iter().all(|s| steps.insert(normalize(s)))
+        && !words(&folge.join(" ")).iter().any(|w| BANNED_WORDS.contains(&w.as_str()));
     SheetPoints { kern, punkte, folge: if whole { folge } else { vec![] } }
+}
+
+/// Ein Satz fürs Hilfsblatt: Beispiele abschneiden („…, etwa Drucker und Tinte.“, „(z. B. …)“), Sätze über das Material
+/// („Dieses Material erklärt …“), Organisatorisches und reine Beispiele verwerfen. None = nichts Brauchbares übrig.
+pub fn polish(s: &str) -> Option<String> {
+    let mut t = s.trim().trim_start_matches(['-', '•', '*', '–']).trim().to_string();
+    // ASCII-Kleinschreibung behält die Byte-Positionen, alle Marker sind ASCII
+    let mut low = t.to_ascii_lowercase();
+    let cut = |t: &mut String, low: &mut String, a: usize, b: usize| {
+        t.replace_range(a..b, "");
+        low.replace_range(a..b, "");
+    };
+    for m in ["(z. b.", "(z.b.", "(zum beispiel", "(etwa ", "(bspw.", "(beispielsweise", "(e.g."] {
+        while let Some(a) = low.find(m) {
+            let b = low[a..].find(')').map_or(low.len(), |i| a + i + 1);
+            cut(&mut t, &mut low, a, b);
+        }
+    }
+    for m in [", z. b.", ", z.b.", ", zum beispiel", ", beispielsweise", ", bspw.", ", etwa ", " wie z. b.", " wie z.b.", ", e.g."] {
+        while let Some(a) = low.find(m) {
+            let after = a + m.len();
+            if m == ", etwa " && low[after..].starts_with(|c: char| c.is_ascii_digit()) {
+                break; // „, etwa 50 %“ ist eine Angabe, kein Beispiel
+            }
+            let b = low[after..].find('.').map_or(low.len(), |i| after + i);
+            cut(&mut t, &mut low, a, b);
+        }
+    }
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ").replace(" .", ".").replace(" ,", ",");
+    let t = t.trim().trim_end_matches([',', ';', ':']).trim().to_string();
+    let n = normalize(&t);
+    let w = words(&n);
+    let meta = w.iter().any(|x| matches!(x.as_str(), "material" | "abschnitt") || BANNED_WORDS.contains(&x.as_str()))
+        || ["es geht um", "hier ", "beispiel", "z. b", "z.b", "zum beispiel", "bspw"].iter().any(|p| n.starts_with(p));
+    (t.chars().count() >= 3 && !meta).then_some(t)
+}
+
+/// Wortstämme zum Vergleichen: Wörter ab 4 Zeichen, einfache Endungen ab („Nachfragekurven“ = „Nachfragekurve“).
+// shortcut: keine echte Lemmatisierung; reicht, um Wiederholungen zu finden. Ein Lemmatisierer, falls zu viel durchrutscht.
+pub fn stems(s: &str) -> HashSet<String> {
+    words(&normalize(s))
+        .into_iter()
+        .filter(|w| w.chars().count() >= 4)
+        .map(|w| match ["en", "er", "es", "e", "n", "s"].iter().find(|suf| w.len() > suf.len() + 3 && w.ends_with(*suf)) {
+            Some(suf) => w[..w.len() - suf.len()].to_string(),
+            None => w,
+        })
+        .collect()
+}
+
+/// Steht das schon in einem behaltenen Baustein? Mindestens 3 Stämme, davon drei Viertel in *einem* davon, und dort auch
+/// das längste, also eigentliche Fachwort. So bleiben Gegensätze stehen: „Angebotsüberschuss: … mehr angeboten als nachgefragt“
+/// verdrängt „Nachfrageüberschuss: … mehr nachgefragt als angeboten“ nicht.
+pub fn covered(cand: &HashSet<String>, kept: &[HashSet<String>]) -> bool {
+    let Some(key) = cand.iter().max_by_key(|w| (w.len(), w.as_str())) else { return false };
+    cand.len() >= 3 && kept.iter().any(|k| k.contains(key) && cand.iter().filter(|w| k.contains(*w)).count() * 4 >= cand.len() * 3)
+}
+
+/// Abkürzungen mit Langform aus dem Text: „Human-Centered Design (HCD)“ und „HCD (Human-Centered Design)“ → (Langform, Kürzel).
+/// Nach Schwartz und Hearst: Jeder Buchstabe des Kürzels steht der Reihe nach in der Langform, der erste am Wortanfang.
+pub fn abbreviations(text: &str) -> Vec<(String, String)> {
+    let is_short = |s: &str| {
+        let n = s.chars().count();
+        (2..=8).contains(&n)
+            && s.chars().next().is_some_and(char::is_uppercase)
+            && s.chars().filter(|c| c.is_uppercase()).count() >= 2
+            && s.chars().all(|c| c.is_alphanumeric() || c == '-')
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('(') {
+        let Some(len) = rest[open..].find(')') else { break };
+        let inside = rest[open + 1..open + len].trim();
+        // Nur derselbe Satz bzw. dieselbe Zeile vor der Klammer
+        let before = &rest[..open];
+        let line = before.rfind(['\n', '.', ':', ';', '(', ')']).map_or(before, |i| &before[i + 1..]);
+        let words_before: Vec<&str> = line.split_whitespace().collect();
+        let pair = if is_short(inside) {
+            let n = inside.chars().count();
+            let cand = words_before[words_before.len().saturating_sub((n + 5).min(2 * n))..].join(" ");
+            long_form(inside, &cand).map(|l| (l, inside.to_string()))
+        } else {
+            let short = words_before.last().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).unwrap_or("");
+            (is_short(short) && inside.split_whitespace().count() <= short.chars().count() + 5).then(|| long_form(short, inside).map(|l| (l, short.to_string()))).flatten()
+        };
+        if let Some((long, short)) = pair {
+            if !out.iter().any(|(_, s)| s == &short) {
+                out.push((long, short));
+            }
+        }
+        rest = &rest[open + len + 1..];
+    }
+    out
+}
+
+/// Kürzeste Langform am Ende von `cand`, die `short` erklärt (Schwartz-Hearst), sonst None.
+fn long_form(short: &str, cand: &str) -> Option<String> {
+    let s: Vec<char> = short.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let l: Vec<char> = cand.chars().collect();
+    let low: Vec<char> = l.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let mut li = l.len();
+    for (si, &c) in s.iter().enumerate().rev() {
+        loop {
+            if li == 0 {
+                return None;
+            }
+            li -= 1;
+            let word_start = li == 0 || !l[li - 1].is_alphanumeric();
+            if low[li] == c && (si > 0 || word_start) {
+                break;
+            }
+        }
+    }
+    let long = l[li..].iter().collect::<String>().trim().trim_end_matches([',', '-', '–']).trim().to_string();
+    let n = short.chars().count();
+    (long.chars().count() > n + 1 && long.split_whitespace().count() <= n + 5 && normalize(&long) != normalize(short)).then_some(long)
+}
+
+/// Ein Auftrag aus dem Wunsch am Blatt. `tun`: „ergaenzen“, „entfernen“ oder „neu“; `thema` bei „neu“ auch „alle“.
+#[derive(Deserialize, Serialize, Debug, PartialEq)]
+pub struct SheetAction {
+    pub tun: String,
+    pub thema: String,
+    pub wunsch: String,
+}
+
+/// Wunsch in eigenen Worten (jede Sprache) → höchstens 5 Aufträge. Ausführen und prüfen tut der Code (Oberfläche).
+pub fn sheet_command(ai: &Ai, text: &str, topics: &[String], now: bool) -> Result<Vec<SheetAction>, AiError> {
+    #[derive(Deserialize)]
+    struct R {
+        auftraege: Vec<SheetAction>,
+    }
+    let schema = json!({"type": "object", "required": ["auftraege"], "properties": {"auftraege": {"type": "array", "minItems": 1, "maxItems": 5,
+        "items": {"type": "object", "required": ["tun", "thema", "wunsch"], "properties": {
+            "tun": {"enum": ["ergaenzen", "entfernen", "neu"]},
+            "thema": {"type": "string", "maxLength": 80},
+            "wunsch": {"type": "string", "maxLength": 160}}}}}});
+    let list = topics.iter().take(80).map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n");
+    let user = format!(
+        "Jemand will sein Hilfsblatt für die Prüfung ändern. Der Wunsch kann in jeder Sprache geschrieben sein:\n<<<\n{text}\n>>>\n\n\
+         Themen des Kurses:\n{list}\n\n\
+         Zerlege den Wunsch in 1 bis 5 Aufträge:\n\
+         - tun = \"ergaenzen\": ein Thema soll zusätzlich aufs Blatt.\n\
+         - tun = \"entfernen\": ein Thema oder ein Begriff soll vom Blatt.\n\
+         - tun = \"neu\": ein Thema soll neu zusammengefasst werden.\n\
+         thema = das Thema oder der Begriff. Steht es in der Liste, schreib es genau so. Bei \"neu\" für das ganze Blatt: \"alle\".\n\
+         wunsch = nur bei \"neu\": worauf die neue Fassung achten soll, kurz auf Deutsch (etwa \"kürzer\" oder \"nur Formeln\"), sonst \"\"."
+    );
+    let r: R = ask_json_by(ai, user, &schema, 520, now)?;
+    Ok(r
+        .auftraege
+        .into_iter()
+        .map(|a| SheetAction { thema: a.thema.trim().chars().take(80).collect(), wunsch: a.wunsch.trim().chars().take(160).collect(), tun: a.tun })
+        .filter(|a| a.tun == "neu" || a.thema.chars().count() >= 2)
+        .collect())
 }
 
 /// Seiten der Lerntexte, auf denen ein selbst ergänztes Thema vorkommt (höchstens 4500 Zeichen); leer = steht nirgends.
@@ -824,8 +994,9 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
                 "UPDATE units SET title = ?1, summary = ?2, status = ?3, orga = CASE WHEN orga IS NULL THEN NULL ELSE ?4 END, exam_hint = ?5, exam = NULL, sheet = NULL WHERE id = ?6",
                 params![title, info.summary.trim(), if only_orga { "orga" } else { "ready" }, orga, info.klausur, unit_id],
             );
-            // Nach dem Ersetzen wird neu analysiert: alte Begriffe raus, sonst doppeln sie sich.
+            // Nach dem Ersetzen wird neu analysiert: alte Begriffe raus, sonst doppeln sie sich. Eigene Hilfsblatt-Fassungen passen auch nicht mehr.
             let _ = conn.execute("DELETE FROM terms WHERE unit_id = ?1", [unit_id]);
+            let _ = conn.execute("DELETE FROM sheet_mine WHERE unit_id = ?1", [unit_id]);
             if only_orga {
                 return Ok(course_id);
             }
@@ -843,7 +1014,7 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
             Ok(course_id)
         }
         Task::Sheet { unit_id, title, text, topics } => {
-            let points = match sheet_points(ai, &title, &text, &topics, false) {
+            let points = match sheet_points(ai, &title, &text, &topics, "", false) {
                 Ok(p) => p,
                 Err(AiError::NotReady) => return Err(AiError::NotReady),
                 // Leer speichern (das Blatt nimmt die Zusammenfassung), sonst hinge der Worker an dieser Einheit
@@ -1428,6 +1599,48 @@ mod tests {
         let short = clean_sheet(SheetPoints { folge: vec!["Preis steigt".into(), "Nachfrage sinkt".into()], ..Default::default() }, text);
         let made_up = clean_sheet(SheetPoints { folge: vec!["Zinsen steigen".into(), "Kredite teurer".into(), "Investitionen fallen".into()], ..Default::default() }, text);
         assert_eq!((short.folge.len(), made_up.folge.len()), (0, 0));
+    }
+
+    #[test]
+    fn sheet_text_without_examples_and_meta() {
+        assert_eq!(
+            polish("Komplementärgut: Ein Gut, das zusammen mit einem anderen genutzt wird, etwa Drucker und Tinte.").as_deref(),
+            Some("Komplementärgut: Ein Gut, das zusammen mit einem anderen genutzt wird.")
+        );
+        assert_eq!(polish("- Substitut (z. B. Butter und Margarine) ersetzt ein anderes Gut.").as_deref(), Some("Substitut ersetzt ein anderes Gut."));
+        assert_eq!(polish("Elastizität = ΔMenge% / ΔPreis%, z. B. bei Benzin gering. Betrag < 1: unelastisch.").as_deref(), Some("Elastizität = ΔMenge% / ΔPreis%. Betrag < 1: unelastisch."));
+        assert_eq!(polish("Die Steuer beträgt etwa 19 %.").as_deref(), Some("Die Steuer beträgt etwa 19 %."));
+        assert_eq!(polish("Der Anteil liegt, etwa 40 %, über dem Schnitt.").as_deref(), Some("Der Anteil liegt, etwa 40 %, über dem Schnitt."));
+        for meta in ["Dieses Material erklärt, wie Märkte funktionieren.", "Im Abschnitt geht es um Preise.", "Es geht um Angebot und Nachfrage.", "Beispiel: Ein Café in der Innenstadt.", "Z. B. Drucker und Tinte.", "Laut Folie 3 gilt das."] {
+            assert_eq!(polish(meta), None, "{meta}");
+        }
+        // Gespeicherte Texte: Kernsatz mit Meta-Satz fällt weg, Punkte werden gesäubert
+        let p = polish_points(SheetPoints { kern: "Das Material erklärt Elastizität.".into(), punkte: vec!["Unelastisch: Betrag < 1, etwa bei Salz.".into()], folge: vec![] });
+        assert_eq!((p.kern.as_str(), p.punkte), ("", vec!["Unelastisch: Betrag < 1.".to_string()]));
+    }
+
+    #[test]
+    fn abbreviations_from_the_material() {
+        let text = "Human-Centered Design (HCD) stellt den Menschen ins Zentrum. Das Bruttoinlandsprodukt (BIP) misst die Leistung.\n\
+                    KPI (Key Performance Indicator) sind Kennzahlen. Siehe dazu die Grafik (siehe oben) und die Studie (2024). Wichtig ist das (KPI).";
+        assert_eq!(
+            abbreviations(text),
+            vec![
+                ("Human-Centered Design".to_string(), "HCD".to_string()),
+                ("Bruttoinlandsprodukt".to_string(), "BIP".to_string()),
+                ("Key Performance Indicator".to_string(), "KPI".to_string()),
+            ]
+        );
+        assert!(abbreviations("Das ist wichtig (KPI) für alle.").is_empty());
+    }
+
+    #[test]
+    fn duplicates_but_not_opposites() {
+        let kept = vec![stems("Angebotsüberschuss: Beim aktuellen Preis wird mehr angeboten als nachgefragt.")];
+        assert!(!covered(&stems("Nachfrageüberschuss: Beim aktuellen Preis wird mehr nachgefragt als angeboten."), &kept));
+        let kept = vec![stems("Gleichgewichtspreis: Der Preis, bei dem angebotene und nachgefragte Menge gleich sind.")];
+        assert!(covered(&stems("Gleichgewichtspreis – bei ihm sind angebotene und nachgefragte Mengen gleich"), &kept));
+        assert!(!covered(&stems("Preis steigt"), &kept)); // zu kurz zum Vergleichen
     }
 
     #[test]
