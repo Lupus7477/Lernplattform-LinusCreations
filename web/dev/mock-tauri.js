@@ -645,6 +645,18 @@ const handlers = {
     sheetParts.set(id, p);
     return p;
   },
+  // Wie api::sheet_topic: nur was im Kurs steht (hier: Titel, Zusammenfassung, Begriffe), sonst ohne KI „nicht gefunden“
+  sheet_topic: async ({ courseId, topic }) => {
+    const t = topic.trim();
+    if (t.length < 2 || t.length > 80) throw "Gib ein Thema mit 2 bis 80 Zeichen ein.";
+    const key = t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const compact = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const terms = db.terms.filter((x) => db.units.find((u) => u.id === x.unit_id)?.course_id === courseId && compact(`${x.term} ${x.definition}`).includes(key));
+    const units = db.units.filter((u) => u.course_id === courseId && u.status === "ready" && compact(`${u.title} ${u.summary}`).includes(key));
+    if (!terms.length && !units.length) return { found: false, points: null };
+    await new Promise((r) => setTimeout(r, 600));
+    return { found: true, points: { kern: units[0]?.summary ?? terms[0].definition, punkte: terms.slice(0, 3).map((x) => `${x.term}: ${x.definition}`), folge: [] } };
+  },
   hide_question: ({ questionId, hidden }) => (db.questions.find((x) => x.id === questionId).hidden = hidden),
   mark_question: ({ questionId, marked }) => (db.questions.find((x) => x.id === questionId).marked = marked),
   include_orga: ({ unitId }) => {

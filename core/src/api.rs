@@ -205,6 +205,10 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
         "explain" => ok(explain(c, who, args!(v, { unit_id: i64 }), on_token)?),
         "sheet" => ok(sheet(c, who, args!(v, { course_id: i64 }))?),
         "sheet_part" => ok(sheet_part(c, who, args!(v, { unit_id: i64 }))?),
+        "sheet_topic" => {
+            let (course_id, topic) = args!(v, { course_id: i64, topic: String });
+            ok(sheet_topic(c, who, course_id, &topic)?)
+        }
         "ask" => {
             let (unit_id, messages) = args!(v, { unit_id: Option<i64>, messages: Vec<ChatIn> });
             ok(ask(c, who, unit_id, messages, on_token)?)
@@ -1008,6 +1012,34 @@ fn sheet_part(c: &Core, who: &Who, unit_id: i64) -> R<import::SheetPoints> {
     let p = import::sheet_points(&c.ai, &title, &text, &exam, true).map_err(err)?;
     c.db.lock().unwrap().execute("UPDATE units SET sheet = ?1 WHERE id = ?2", params![serde_json::to_string(&p).map_err(err)?, unit_id]).map_err(err)?;
     Ok(p)
+}
+
+#[derive(Serialize)]
+struct TopicOut {
+    found: bool,
+    points: Option<import::SheetPoints>,
+}
+
+/// Selbst ergänztes Thema fürs Hilfsblatt: nur aus den Skripten des Kurses. Steht es nirgends, fragt der Kern die KI gar nicht.
+/// Nicht gespeichert: die Liste der Themen gehört zu den Einstellungen des Blatts in der Oberfläche.
+fn sheet_topic(c: &Core, who: &Who, course_id: i64, topic: &str) -> R<TopicOut> {
+    let topic = topic.trim();
+    if !(2..=80).contains(&topic.chars().count()) {
+        return Err("Gib ein Thema mit 2 bis 80 Zeichen ein.".into());
+    }
+    let texts: Vec<String> = {
+        let conn = c.db.lock().unwrap();
+        role(&conn, who, course_id)?;
+        let mut st = conn.prepare("SELECT source_text, orga FROM units WHERE course_id = ?1 AND status = 'ready' ORDER BY idx").map_err(err)?;
+        let rows = st.query_map([course_id], |r| Ok(import::learn_text(&r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?.as_deref()))).map_err(err)?;
+        rows.collect::<Result<_, _>>().map_err(err)?
+    };
+    let excerpt = import::find_topic(topic, &texts);
+    if excerpt.is_empty() {
+        return Ok(TopicOut { found: false, points: None });
+    }
+    let points = import::sheet_points(&c.ai, topic, &excerpt, &[], true).map_err(err)?;
+    Ok(TopicOut { found: true, points: Some(points) })
 }
 
 #[derive(Deserialize)]
@@ -2756,6 +2788,24 @@ mod tests {
         let sheet: Option<String> = c.db.lock().unwrap().query_row("SELECT sheet FROM units WHERE id = 30", [], |r| r.get(0)).unwrap();
         assert_eq!(sheet, None);
         assert!(run(&c, &crate::LOCAL, "sheet_part", json!({ "unitId": unit })).is_err()); // KI fehlt im Test
+    }
+
+    #[test]
+    fn sheet_topic_only_from_the_material() {
+        use serde_json::json;
+        let dir = tmp("sheet-topic");
+        let c = core(&dir);
+        let (course, ..) = seed(&c);
+        c.db.lock().unwrap().execute("UPDATE units SET source_text = 'Agenda\n\nDas Wasserfall-Modell geht Phase für Phase vor.', orga = '[0]' WHERE id = 30", []).unwrap();
+        let topic = |who: &Who, course: i64, t: &str| run(&c, who, "sheet_topic", json!({ "courseId": course, "topic": t }));
+        // Steht nirgends (auch nicht auf der Orga-Seite) → ohne KI „nicht gefunden“
+        assert_eq!(topic(&crate::LOCAL, course, "Agenda").unwrap(), json!({ "found": false, "points": null }));
+        assert_eq!(topic(&crate::LOCAL, course, "Double Diamond").unwrap()["found"], false);
+        // Steht im Skript → die KI soll schreiben (fehlt im Test)
+        assert!(topic(&crate::LOCAL, course, "Wasserfallmodell").unwrap_err().contains("KI"));
+        assert_eq!(topic(&crate::LOCAL, course, " x ").unwrap_err(), "Gib ein Thema mit 2 bis 80 Zeichen ein.");
+        assert_eq!(topic(&crate::LOCAL, course, &"a".repeat(81)).unwrap_err(), "Gib ein Thema mit 2 bis 80 Zeichen ein.");
+        assert_eq!(topic(&U3, course, "Wasserfallmodell").unwrap_err(), DENIED);
     }
 
     #[test]

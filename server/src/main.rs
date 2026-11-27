@@ -72,7 +72,7 @@ struct Srv {
 const POSTS_PER_HOUR: usize = 5;
 /// KI-Aufrufe für Meldungen (Einschätzen, Entwurf) pro Konto und Stunde: das Modell soll für die Vorbereitung frei bleiben
 const DRAFTS_PER_HOUR: usize = 30;
-/// „Erklären“ und „Frag die KI“ pro Konto und Stunde
+/// „Erklären“, „Frag die KI“ und selbst ergänzte Themen fürs Hilfsblatt pro Konto und Stunde
 const ASKS_PER_HOUR: usize = 100;
 
 /// Zählt Aufrufe je Konto und Art in einem gleitenden Stundenfenster.
@@ -408,6 +408,12 @@ async fn rpc(State(s): State<Arc<Srv>>, ConnectInfo(peer): ConnectInfo<SocketAdd
     }
     let (sess, _) = sess.unwrap();
     let who = Who { id: sess.user_id, admin: sess.admin };
+    // Beliebiger Text an die KI, nicht zwischengespeichert: zählt wie eine Frage, sonst ließe sich das Modell dauerbelegen
+    if cmd == "sheet_topic" {
+        if let Err(secs) = s.hourly.take(who.id, "ask", ASKS_PER_HOUR) {
+            return too_many("Du hast die KI in der letzten Stunde sehr oft gefragt. Versuch es später noch einmal.", secs);
+        }
+    }
     match cmd.as_str() {
         "logout" | "change_password" | "delete_account" | "sessions_list" | "session_revoke" | "sessions_revoke_others" | "members" | "member_disable"
         | "invite_create" | "connect_link" => account(&s, &cmd, args, sess, ip, &h, &uri).await,

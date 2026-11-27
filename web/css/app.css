@@ -3023,6 +3023,68 @@ textarea.input {
   align-items: center;
   width: 100%;
 }
+.sheet-extra-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+.extra-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 44px;
+  padding-left: 12px;
+  border: 1.5px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--card);
+  font: 600 0.9rem/1.3 var(--font-text);
+  overflow-wrap: anywhere;
+}
+.extra-chip > .icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--right);
+}
+.extra-chip.off {
+  border-style: dashed;
+}
+.extra-chip.off > span:first-of-type {
+  color: var(--ink-2);
+}
+.extra-status {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.extra-chip[aria-busy="true"] .extra-status {
+  color: var(--royal);
+}
+.extra-chip .icon-btn {
+  flex: none;
+}
+@media screen {
+  /* Streichen in der Vorschau: Klick oder Enter. Gedruckt bleibt davon nichts. */
+  .sheet-pages .sa[data-key] {
+    cursor: pointer;
+    border-radius: 2px;
+  }
+  .sheet-pages .sa[data-key]:focus-visible {
+    outline: 2px solid var(--pen);
+    outline-offset: 1px;
+  }
+  .sheet-pages:focus {
+    outline: none;
+  }
+}
+@media screen and (hover: hover) and (pointer: fine) {
+  .sheet-pages .sa[data-key]:hover {
+    background-color: var(--strike);
+    text-decoration: line-through;
+    text-decoration-color: var(--strike-ink);
+  }
+}
 @media (max-width: 480px) {
   /* schmal: Bezeichnung und Entfernen oben, Eintrag darunter, sonst wird „Matrikelnummer“ abgeschnitten */
   .sheet-field {
@@ -3054,6 +3116,8 @@ textarea.input {
   --hl: #ffe14d;
   --tint: #eaeeff;
   --hair: #c9d0dc;
+  --strike: #fde3e6;
+  --strike-ink: #a1222f;
   width: 210mm;
   height: 297mm;
   padding: 6mm;
@@ -3335,6 +3399,9 @@ textarea.input {
   .sheet-page {
     box-shadow: none;
     break-after: page;
+  }
+  .sheet-page :focus {
+    outline: none !important;
   }
   .sheet-page:last-child {
     break-after: auto;

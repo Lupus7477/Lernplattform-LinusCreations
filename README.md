@@ -111,6 +111,13 @@ Darf man ein Blatt mit in die Prüfung nehmen? Lernpfad → **Hilfsblatt zum Mit
   - Bleibt Platz, wird die Schrift größer, erst in drei Spalten, bei sehr wenig Stoff in zwei breiteren (bis 12 pt).
   - Passt eine Grafik nicht mehr in die Spalte, füllt Text die Lücke und die Grafik kommt in die nächste Spalte. Der Rest einer Spalte verteilt sich unsichtbar auf die Abstände.
   - Passt nicht alles oder reicht der Stoff nicht, sagt die App das unter dem Knopf.
+- **Ergänzen:** Themen, die du sicher auf dem Blatt haben willst, z. B. „Double Diamond“ oder etwas, das du immer vergisst.
+  - Der Kern sucht das Thema in den Skripten des Kurses, ohne Orga-Seiten. Leerzeichen und Bindestriche zählen nicht: „Wasserfallmodell“ findet „Wasserfall-Modell“. Kurze Themen wie „HCD“ zählen nur als ganzes Wort.
+  - Steht es dort, schreibt die KI aus diesen Seiten Kernsatz, Fakten und Ablauf. Geprüft wird wie oben.
+  - Steht es nirgends, kommt nichts aufs Blatt und die KI wird gar nicht gefragt („steht in keinem deiner Skripte“).
+  - Ergänzte Themen stehen vorne und haben Vorrang vor allem anderen. Höchstens 12, gespeichert auf diesem Gerät.
+  - Auf dem eigenen Server zählt jedes Ergänzen zum Stundenlimit von „Frag die KI“.
+- **Streichen:** In der Vorschau auf einen Baustein klicken (oder Enter), schon ist er weg. Ein Titel streicht das ganze Thema. Die Lücke füllt sich mit dem nächsten Stoff. „Rückgängig“ steht im Hinweis, gestrichene Bausteine lassen sich einzeln oder alle zurückholen. Gespeichert auf diesem Gerät.
 - **Drucken:** PC-App und Browser (auch am Handy über deinen Server). Die Handy-Apps können nicht drucken (Android/iOS-WebView ohne Druckfunktion).
 
 ### Eigene Aufgaben
@@ -208,7 +215,14 @@ Tagesgrenzen (Streak, Tagesziel, Kalender) gelten in der Zeitzone des Containers
 
 ### Automatisch aktualisieren
 
-Jeder Push auf `main` startet [.github/workflows/deploy.yml](.github/workflows/deploy.yml): GitHub baut das Image und schickt es per SSH an den Server. Dort lädt [deploy.sh](deploy.sh) es und startet den Container neu. Der Server kompiliert nichts, er braucht also keinen zusätzlichen RAM. Schlägt der Build fehl, läuft die alte Version weiter.
+Jeder Push auf `main` startet [.github/workflows/deploy.yml](.github/workflows/deploy.yml). Zwei Jobs laufen parallel:
+
+- **test:** alle Tests von Kern und Server, im selben Rust-Image wie der Build
+- **image:** baut das Image
+
+Erst wenn beide grün sind, schickt der dritte Job das Image per SSH an den Server. Dort lädt [deploy.sh](deploy.sh) es und startet den Container neu. Der Server kompiliert nichts, er braucht also keinen zusätzlichen RAM. Schlägt ein Test oder der Build fehl, läuft die alte Version weiter.
+
+Das Rust-Image im [Dockerfile](Dockerfile) ist mit Version und Digest fest gepinnt. So bleibt die Schicht mit llama.cpp im Cache, und ein Push dauert nur wenige Minuten. Zum Aktualisieren ändert man Version und Digest im Dockerfile und im test-Job gemeinsam. Danach baut llama.cpp einmal neu (~5 min). Das passiert auch, wenn 7 Tage lang niemand pusht, denn so lange hält GitHub den Cache.
 
 Einmalig einrichten:
 

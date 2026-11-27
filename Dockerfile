@@ -3,7 +3,9 @@
 #   docker compose logs     → Einrichtungslink und Zertifikats-Fingerabdruck
 # Daten (Datenbank, KI-Modell ~2,7 GB, Zertifikat) liegen im Volume /data.
 
-FROM rust:1-trixie AS chef
+# Fest gepinnt: Jede neue Version des Basis-Images macht den Cache ungültig, dann baut llama.cpp (~5 min) neu.
+# Bewusst aktualisieren (Rust-Version und Digest zusammen), dieselbe Zeile steht im test-Job von .github/workflows/deploy.yml.
+FROM rust:1.100.0-trixie@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS chef
 RUN apt-get update && apt-get install -y --no-install-recommends \
       cmake clang libclang-dev libvulkan-dev glslc spirv-headers \
     && rm -rf /var/lib/apt/lists/* \
@@ -18,10 +20,10 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
 COPY --from=plan /src/recipe.json .
-RUN cargo chef cook --release -p lernpfad-server --recipe-path recipe.json
+# Das Gerüst von cargo-chef hat leere Quelldateien: jede Abhängigkeit wirkt „unused“. Die Warnungen sind dort sinnlos.
+RUN CARGO_BUILD_WARNINGS=allow cargo chef cook --release -p lernpfad-server --recipe-path recipe.json
 COPY . .
-# Erst die Tests: Schlägt einer fehl, bricht der Build ab, und auf dem Server läuft die alte Version weiter
-RUN cargo test --release -p lernpfad-core -p lernpfad-server
+# Die Tests laufen parallel im test-Job des Workflows; ausgerollt wird nur, wenn beide fertig und grün sind.
 RUN cargo build --release -p lernpfad-server
 
 FROM debian:trixie-slim

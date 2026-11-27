@@ -473,6 +473,35 @@ pub fn clean_sheet(r: SheetPoints, text: &str) -> SheetPoints {
     SheetPoints { kern, punkte, folge: if whole { folge } else { vec![] } }
 }
 
+/// Seiten der Lerntexte, auf denen ein selbst ergänztes Thema vorkommt (höchstens 4500 Zeichen); leer = steht nirgends.
+/// Ohne Leerzeichen und Bindestriche verglichen: „Wasserfallmodell“ findet „Wasserfall-Modell“. Sonst reichen 60 % der Wörter
+/// wie beim Klausur-Hinweis. Kurze Themen („HCD“) nur als ganzes Wort, sonst fände „UX“ auch „Luxus“.
+pub fn find_topic(topic: &str, texts: &[String]) -> String {
+    let compact = |s: &str| normalize(s).chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let key = compact(topic);
+    let hit = |page: &str| {
+        if key.chars().count() < 4 {
+            words(&normalize(page)).contains(&key)
+        } else {
+            compact(page).contains(&key) || hint_grounded(topic, page)
+        }
+    };
+    let mut out = String::new();
+    for page in texts.iter().flat_map(|t| pages_of(t)).filter(|p| !key.is_empty() && hit(p)) {
+        if out.chars().count() + page.chars().count() > 4500 {
+            if out.is_empty() {
+                out = page.chars().take(4500).collect();
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(PAGE_BREAK);
+        }
+        out.push_str(page);
+    }
+    out
+}
+
 /// Selbstprüfung: Die KI löst ihre Aufgabe ein zweites Mal, ohne die Lösung zu sehen.
 /// Matrix: nur übereinstimmende Aussagen bleiben. Reihenfolge und Lücken: jede Abweichung verwirft die Aufgabe.
 pub fn verify_task(ai: &Ai, text: &str, q: Question) -> Result<Option<Question>, AiError> {
@@ -1399,6 +1428,21 @@ mod tests {
         let short = clean_sheet(SheetPoints { folge: vec!["Preis steigt".into(), "Nachfrage sinkt".into()], ..Default::default() }, text);
         let made_up = clean_sheet(SheetPoints { folge: vec!["Zinsen steigen".into(), "Kredite teurer".into(), "Investitionen fallen".into()], ..Default::default() }, text);
         assert_eq!((short.folge.len(), made_up.folge.len()), (0, 0));
+    }
+
+    #[test]
+    fn finds_added_topics_in_the_material() {
+        let texts = vec![
+            "Vorgehensmodelle\n\nDas Wasserfall-Modell arbeitet die Phasen streng nacheinander ab.".to_string(),
+            "Designprozess\n\nDer Prozess Double Diamond hat vier Phasen: Discover, Define, Develop, Deliver.\n\nHCD stellt den Menschen ins Zentrum.".to_string(),
+        ];
+        assert_eq!(find_topic("Wasserfallmodell", &texts), "Das Wasserfall-Modell arbeitet die Phasen streng nacheinander ab.");
+        assert!(find_topic("Double Diamond Prozess", &texts).starts_with("Der Prozess Double Diamond"));
+        assert_eq!(find_topic("HCD", &texts), "HCD stellt den Menschen ins Zentrum.");
+        // Steht nirgends; kurzes Thema nur als ganzes Wort
+        assert_eq!(find_topic("Scrum", &texts), "");
+        assert_eq!(find_topic("UX", &[String::from("Luxus für alle")]), "");
+        assert_eq!(find_topic("UX", &[String::from("Gute UX ist unsichtbar")]), "Gute UX ist unsichtbar");
     }
 
     #[test]

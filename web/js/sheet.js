@@ -3,11 +3,12 @@
 // Die KI schreibt nur Kurztexte je Einheit (der Kern prüft sie am Material). Gesetzt wird durch Messen und Packen:
 // größte Schrift, bei der der Prüfungsstoff passt, dann nach Wichtigkeit auffüllen, bis jede Spalte voll ist.
 import { call } from "./api.js";
-import { h, icon, pref, segmented } from "./ui.js";
+import { h, icon, pref, segmented, toast } from "./ui.js";
 import { state, subscribe } from "./state.js";
 import { fail } from "./report.js";
 
 const PAGES = [1, 2, 3, 4];
+const MAX_EXTRAS = 12;
 const FIELDS = [
   { label: "Name", value: "" },
   { label: "Matrikelnummer", value: "" },
@@ -34,6 +35,26 @@ function loadFields() {
   }
   return FIELDS.map((f) => ({ ...f }));
 }
+
+/** Liste aus dem Gerätespeicher; kaputt oder fehlend → leer. */
+function loadList(key) {
+  try {
+    const v = JSON.parse(pref.get(key, "[]"));
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Selbst ergänzte Themen: { topic, found, points }. found null = noch nicht nachgesehen. */
+function loadExtras(courseId) {
+  const ok = (p) => p && typeof p.kern === "string" && Array.isArray(p.punkte) && Array.isArray(p.folge);
+  return loadList(`sheet-extra:${courseId}`)
+    .filter((x) => typeof x?.topic === "string")
+    .map((x) => (typeof x.found === "boolean" && (!x.found || ok(x.points)) ? { topic: x.topic, found: x.found, points: x.found ? x.points : null } : { topic: x.topic, found: null, points: null }));
+}
+
+const sameTopic = (a, b) => a.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") === b.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
 export async function render(arg) {
   const courseId = Number(arg);
@@ -64,25 +85,43 @@ export async function render(arg) {
   let sizes = await imageSizes(data.units);
   let pages = Number(pref.get(`sheet-pages:${courseId}`, "1")) || 1;
   const fields = loadFields();
+  const extras = loadExtras(courseId);
+  const struck = loadList(`sheet-struck:${courseId}`).filter((x) => typeof x?.key === "string" && typeof x.label === "string");
   let stopped = false;
 
   const preview = h("div.sheet-pages", { role: "region", "aria-label": "Vorschau des Hilfsblatts" });
   const progress = h("div");
   const fitHint = h("p.hint", { role: "status" });
   const fieldList = h("div.sheet-fields");
+  const extraList = h("div.hint-chips");
+  const struckBox = h("div.stack.sheet-struck");
+  let refocus = false; // nach Streichen per Tastatur: Fokus zurück in die Vorschau, statt ihn mit dem Baustein zu verlieren
 
   let seq = 0;
   async function draw() {
     const mine = ++seq;
-    const out = await typeset(data.units, pages, fields, sizes);
+    const out = await typeset(data.units, pages, fields, sizes, extras, new Set(struck.map((x) => x.key)));
     if (mine !== seq || stopped) return;
     if (!out) {
-      preview.replaceChildren(h("p.muted", data.pending ? "Die KI bereitet den Kurs noch vor. Das Hilfsblatt füllt sich, sobald die ersten Einheiten fertig sind." : "In diesem Kurs gibt es noch nichts für das Hilfsblatt."));
+      preview.replaceChildren(
+        h(
+          "p.muted",
+          struck.length
+            ? "Du hast alles gestrichen. Hol oben etwas zurück."
+            : data.pending
+              ? "Die KI bereitet den Kurs noch vor. Das Hilfsblatt füllt sich, sobald die ersten Einheiten fertig sind."
+              : "In diesem Kurs gibt es noch nichts für das Hilfsblatt.",
+        ),
+      );
       fitHint.textContent = "";
       return;
     }
     preview.replaceChildren(...out.pages);
     zoom();
+    if (refocus) {
+      refocus = false;
+      preview.focus({ preventScroll: true });
+    }
     const n = pages === 1 ? "eine Seite" : `${pages} Seiten`;
     fitHint.textContent = out.dropped
       ? `Nicht alles passt auf ${n}. Weggelassen ist zuerst, was du schon sicher kannst. Mit mehr Seiten kommt es dazu.`
@@ -120,6 +159,126 @@ export async function render(arg) {
     );
   }
   drawFields();
+
+  // ---------- Streichen: Klick oder Enter/Leertaste auf einen Baustein der Vorschau ----------
+  const saveStruck = () => pref.set(`sheet-struck:${courseId}`, JSON.stringify(struck));
+  function drawStruck() {
+    struckBox.replaceChildren(
+      ...(struck.length
+        ? [
+            h("div.row.between", h("b", `Gestrichen (${struck.length})`), h("button.btn.ghost", { type: "button", onclick: () => restore(null) }, icon("arrow-clockwise"), "Alle zurückholen")),
+            h("div.hint-chips", struck.map((x) => h("button.hint-chip", { type: "button", "aria-label": `„${x.label}“ zurückholen`, onclick: () => restore(x.key) }, icon("arrow-clockwise"), h("span", x.label)))),
+          ]
+        : []),
+    );
+  }
+  function restore(key) {
+    struck.splice(0, struck.length, ...(key == null ? [] : struck.filter((x) => x.key !== key)));
+    saveStruck();
+    drawStruck();
+    drawSoon(0);
+  }
+  function strikeFrom(e) {
+    const el = e.target.closest?.(".sa[data-key]");
+    if (!el || !preview.contains(el)) return;
+    if (e.type === "keydown") {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      refocus = true;
+    }
+    const { key, label } = el.dataset;
+    if (struck.some((x) => x.key === key)) return;
+    struck.push({ key, label });
+    saveStruck();
+    drawStruck();
+    drawSoon(0);
+    toast(key.includes("|") ? "Gestrichen" : `Thema „${short(label, 32)}“ gestrichen`, { action: "Rückgängig", onAction: () => restore(key) });
+  }
+  preview.tabIndex = -1;
+  preview.addEventListener("click", strikeFrom);
+  preview.addEventListener("keydown", strikeFrom);
+  drawStruck();
+
+  // ---------- Ergänzen: eigene Themen, nur aus den Skripten des Kurses ----------
+  const saveExtras = () => pref.set(`sheet-extra:${courseId}`, JSON.stringify(extras));
+  let writing = null; // Thema, das die KI gerade schreibt
+  const empty = (p) => !(p.kern || p.punkte.length || p.folge.length);
+  function drawExtras() {
+    extraList.replaceChildren(
+      ...extras.map((x) => {
+        const done = x.found && !empty(x.points);
+        const status =
+          x === writing
+            ? "KI schreibt …"
+            : x.found === false
+              ? "steht in keinem deiner Skripte"
+              : x.found
+                ? done
+                  ? null
+                  : "nichts Sicheres im Skript gefunden"
+                : state.ai?.state === "ready"
+                  ? "wartet"
+                  : "wartet auf die KI";
+        return h(
+          `span.extra-chip${x.found != null && !done ? ".off" : ""}`,
+          { "aria-busy": x === writing ? "true" : null },
+          done ? icon("check") : null,
+          h("span", x.topic),
+          status ? h("span.extra-status", status) : null,
+          h("button.icon-btn", { type: "button", "aria-label": `„${x.topic}“ entfernen`, onclick: () => removeExtra(x) }, icon("x")),
+        );
+      }),
+    );
+  }
+  function removeExtra(x) {
+    extras.splice(extras.indexOf(x), 1);
+    saveExtras();
+    drawExtras();
+    drawSoon(0);
+  }
+  const extraInput = h("input.input", { id: "sheet-extra", maxlength: 80, placeholder: "z. B. Double Diamond", autocomplete: "off" });
+  const extraForm = h(
+    "form.sheet-extra-form",
+    {
+      onsubmit: (e) => {
+        e.preventDefault();
+        const topic = extraInput.value.trim();
+        if (topic.length < 2) return extraInput.focus();
+        if (extras.some((x) => sameTopic(x.topic, topic))) return toast(`„${topic}“ steht schon in der Liste.`);
+        if (extras.length >= MAX_EXTRAS) return toast(`Höchstens ${MAX_EXTRAS} Themen. Entferne erst eins.`);
+        extras.push({ topic, found: null, points: null });
+        extraInput.value = "";
+        saveExtras();
+        drawExtras();
+        writeExtras();
+      },
+    },
+    extraInput,
+    h("button.btn.secondary", { type: "submit" }, icon("plus-circle"), "Hinzufügen"),
+  );
+  // Der Kern sucht das Thema in den Skripten; nur wenn es dort steht, schreibt die KI (mit Vortritt) daraus
+  async function writeExtras() {
+    if (writing || stopped) return;
+    for (const x of extras) {
+      if (x.found != null || stopped || !extras.includes(x)) continue;
+      writing = x;
+      drawExtras();
+      try {
+        const r = await call("sheet_topic", { courseId, topic: x.topic });
+        Object.assign(x, { found: r.found, points: r.points });
+        saveExtras();
+        drawSoon(0);
+      } catch (e) {
+        writing = null;
+        drawExtras();
+        if (state.ai?.state === "ready") fail(e); // sonst holt das Ereignis „ai“ es nach
+        return;
+      }
+    }
+    writing = null;
+    drawExtras();
+  }
+  drawExtras();
 
   // Fehlende Kurztexte der Prüfungsthemen nacheinander schreiben lassen; das Blatt wächst nach jedem mit
   let busy = false;
@@ -177,6 +336,13 @@ export async function render(arg) {
       h("span.hint", "Zwei Seiten passen auf ein Blatt, wenn du beidseitig druckst."),
     ),
     h("div.field", h("label", "Kopfzeile"), fieldList, h("span.hint", "Steht oben auf jeder Seite. Leere Einträge bleiben zum Ausfüllen frei.")),
+    h(
+      "div.field",
+      h("label", { for: "sheet-extra" }, "Ergänzen"),
+      extraForm,
+      extraList,
+      h("span.hint", "Themen, die du sicher auf dem Blatt haben willst, z. B. weil du sie immer vergisst. Die KI schreibt sie aus deinen Skripten. Was dort nicht steht, kommt nicht aufs Blatt."),
+    ),
   );
 
   const actions = canPrint()
@@ -187,11 +353,16 @@ export async function render(arg) {
       )
     : h("div.notice", icon("file-pdf"), h("b", "Drucken geht am PC"), h("span.muted", "Öffne das Hilfsblatt in der PC-App oder im Browser über deinen Server. Die Handy-App kann nicht drucken."));
 
-  const view = h("div.page.sheet-view", back, head, settings, progress, actions, fitHint, preview);
+  const strikeHint = h("p.hint", "Brauchst du etwas nicht? Klick im Blatt darauf. Ein Titel streicht das ganze Thema, die Lücke füllt sich mit dem nächsten Stoff.");
+  const view = h("div.page.sheet-view", back, head, settings, progress, actions, fitHint, struckBox, strikeHint, preview);
   resize.observe(view);
 
   const unsubscribe = subscribe(async (kind, id) => {
-    if (kind === "ai") generate();
+    if (kind === "ai") {
+      generate();
+      writeExtras();
+      drawExtras();
+    }
     // Der Hintergrund-Worker hat Kurztexte geschrieben oder Einheiten zugeordnet
     if (kind === "course-updated" && (id == null || id === courseId) && !busy) {
       try {
@@ -213,6 +384,7 @@ export async function render(arg) {
 
   await draw();
   generate();
+  writeExtras();
   return view;
 }
 
@@ -306,19 +478,42 @@ function leaders(fig) {
   fig.append(svg);
 }
 
+/** Zum Streichen: Schlüssel und Name am Element. Die geklonten Spalten der Vorschau erben das. */
+function strikable(el, key, label, what) {
+  el.dataset.key = key;
+  el.dataset.label = label;
+  el.tabIndex = 0;
+  el.setAttribute("role", "button");
+  el.setAttribute("aria-label", `${what} „${label}“ streichen`);
+  return el;
+}
+
+const short = (t, n = 48) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
+
 /**
- * Bausteine („Atome“) in Lesereihenfolge: Prüfungsthemen in Kursreihenfolge, danach der übrige Stoff.
- * `prio`: Prüfungsstoff vor dem Rest; darin Titel vor Stolperstellen vor KI-Punkten und Grafiken vor Begriffen; innerhalb einer Stufe die unsicherere Einheit.
+ * Bausteine („Atome“) in Lesereihenfolge: selbst ergänzte Themen, dann Prüfungsthemen in Kursreihenfolge, dann der übrige Stoff.
+ * `prio`: Ergänztes vor Prüfungsstoff vor dem Rest; darin Titel vor Stolperstellen vor KI-Punkten und Grafiken vor Begriffen; innerhalb einer Stufe die unsicherere Einheit.
  * `keep`: nicht allein unten in der Spalte stehen lassen. `float`: Grafik oder Matrix, darf in die nächste Spalte rutschen.
+ * Gestrichen (`struck`): ein Titelschlüssel „u:…“/„x:…“ nimmt das ganze Thema raus, jeder andere nur seinen Baustein.
  */
-function atomsOf(units, sizes) {
+function atomsOf(units, sizes, extras = [], struck = new Set()) {
   const atoms = [];
-  for (const u of [...units].sort((a, b) => b.core - a.core)) {
-    const base = (u.core ? 10 : 0) + u.weak;
-    const head = { el: h("div.sa.sa-head", h("h2", u.title), u.points?.kern || u.summary ? h("p.sa-kern", u.points?.kern || u.summary) : null), unit: u.id, core: u.core, prio: base + 5, kind: "head", keep: true };
-    head.cont = h("p.sa.sa-cont", `${u.title} (Forts.)`);
+  const added = extras
+    .filter((x) => x.points && (x.points.kern || x.points.punkte.length || x.points.folge.length))
+    .map((x) => ({ id: `x:${x.topic}`, title: x.topic, summary: "", core: true, extra: true, weak: 1, points: x.points, terms: [], questions: [] }));
+  for (const u of [...added, ...[...units].sort((a, b) => b.core - a.core)]) {
+    const unitKey = u.extra ? u.id : `u:${u.id}`;
+    if (struck.has(unitKey)) continue;
+    const base = (u.extra ? 20 : u.core ? 10 : 0) + u.weak;
+    const headEl = strikable(h("div.sa.sa-head", h("h2", u.title), u.points?.kern || u.summary ? h("p.sa-kern", u.points?.kern || u.summary) : null), unitKey, u.title, "Thema");
+    const head = { el: headEl, unit: u.id, core: u.core, prio: base + 5, kind: "head", keep: true };
+    head.cont = strikable(h("p.sa.sa-cont", `${u.title} (Forts.)`), unitKey, u.title, "Thema");
     atoms.push(head);
-    const put = (el, tier, float = false) => atoms.push({ el, unit: u.id, core: u.core, prio: base + tier, head, float });
+    const put = (el, tier, float = false) => {
+      const text = el.textContent.trim();
+      const key = `${unitKey}|${el.className}|${text.slice(0, 120)}`;
+      if (!struck.has(key)) atoms.push({ el: strikable(el, key, short(text), "Baustein"), unit: u.id, core: u.core, prio: base + tier, head, float });
+    };
     for (const q of u.questions) if (!STRUCT.has(q.kind)) put(stolperEl(q), 4);
     (u.points?.punkte ?? []).forEach((t, i) => put(h("p.sa.sa-point", t), i < 3 ? 3 : 2));
     // Ein geprüfter Ablauf aus den Fragen schlägt den der KI
@@ -511,10 +706,10 @@ function columnEl(col, m) {
 }
 
 let fontsReady;
-async function typeset(units, N, fields, sizes) {
+async function typeset(units, N, fields, sizes, extras, struck) {
   fontsReady ??= Promise.all(["400 10pt Figtree", "700 10pt Figtree", "700 10pt Bricolage"].map((f) => document.fonts.load(f))).then(() => document.fonts.ready);
   await fontsReady;
-  const atoms = atomsOf(units, sizes);
+  const atoms = atomsOf(units, sizes, extras, struck);
   if (!atoms.length) return null;
   const meas = measurer(atoms, fields);
   try {
