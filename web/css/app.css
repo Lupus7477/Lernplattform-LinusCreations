@@ -3006,3 +3006,337 @@ textarea.input {
   border-color: var(--right);
   background: var(--right-soft);
 }
+
+/* ---------- Hilfsblatt ----------
+   Ein Druckstück, kein App-Bildschirm: feste Farben (auch im Dunkelmodus Papier), Maße in mm und pt.
+   Füller-Blau trägt die Struktur, Textmarker-Gelb steht nur auf dem, was ich zuletzt falsch hatte.
+   Alles in em hängt an --s, die sheet.js so wählt, dass genau die gewählten Seiten voll werden. */
+.sheet-fields {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.sheet-field {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 44px;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+@media (max-width: 480px) {
+  /* schmal: Bezeichnung und Entfernen oben, Eintrag darunter, sonst wird „Matrikelnummer“ abgeschnitten */
+  .sheet-field {
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+  .sheet-field > input:nth-child(2) {
+    grid-row: 2;
+  }
+  .sheet-field + .sheet-field {
+    margin-top: 6px;
+  }
+}
+.sheet-pages {
+  display: grid;
+  justify-content: center;
+  gap: 20px;
+}
+.sheet-measure {
+  position: fixed;
+  top: 0;
+  left: -12000px;
+  visibility: hidden;
+  pointer-events: none;
+}
+.sheet-page {
+  --pen: #2d47d8;
+  --ink: #18202f;
+  --pencil: #586176;
+  --hl: #ffe14d;
+  --tint: #eaeeff;
+  --hair: #c9d0dc;
+  width: 210mm;
+  height: 297mm;
+  padding: 6mm;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5mm;
+  overflow: hidden;
+  background: #fff;
+  color: var(--ink);
+  color-scheme: light;
+  font: 400 var(--s, 7pt) / 1.22 var(--font-text);
+  text-align: left;
+  hyphens: auto;
+  overflow-wrap: break-word;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  box-shadow:
+    0 1px 2px rgb(24 32 47 / 0.08),
+    0 14px 34px rgb(24 32 47 / 0.14);
+}
+.sheet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1.5mm 8mm;
+  padding-bottom: 2mm;
+  border-bottom: 0.3mm solid var(--hair);
+  font-size: 8pt;
+  line-height: 1.3;
+}
+.sh-field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2mm;
+}
+.sh-label {
+  color: var(--pencil);
+}
+.sh-value {
+  font-weight: 650;
+}
+.sh-line {
+  display: inline-block;
+  width: 52mm;
+  height: 1em;
+  border-bottom: 0.25mm solid var(--ink);
+}
+.sheet-cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--k, 3), minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  column-gap: 4mm;
+}
+.sheet-col {
+  min-width: 0;
+  overflow: hidden;
+}
+.sa {
+  display: flow-root;
+  margin: 0;
+}
+.sa-head h2 {
+  margin: 0;
+  font: 750 1.32em/1.05 var(--font-display);
+  font-stretch: 75%;
+  color: var(--pen);
+  text-wrap: balance;
+}
+.sa-kern {
+  margin: 0.2em 0 0;
+  font-weight: 600;
+}
+.sa-cont,
+.sa-ftitle {
+  margin: 0 0 0.2em;
+  font: 700 0.95em/1.1 var(--font-display);
+  font-stretch: 75%;
+  color: var(--pencil);
+}
+.sa-point,
+.sa-stolper {
+  position: relative;
+  padding-left: 1.1em;
+}
+.sa-point::before {
+  content: "–";
+  position: absolute;
+  left: 0.1em;
+  color: var(--pen);
+  font-weight: 700;
+}
+.sa-stolper::before {
+  content: "!";
+  position: absolute;
+  left: 0;
+  top: 0.12em;
+  width: 0.9em;
+  height: 0.9em;
+  border-radius: 50%;
+  background: var(--hl);
+  font: 800 0.85em/0.9em var(--font-text);
+  text-align: center;
+}
+.sheet-page mark {
+  color: inherit;
+  padding: 0 0.1em;
+  background: linear-gradient(transparent 30%, var(--hl) 30%, var(--hl) 94%, transparent 94%);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.sa-term b {
+  color: var(--pen);
+  font-weight: 700;
+}
+.sa-chain {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3em 0;
+}
+.sa-chain li {
+  position: relative;
+  padding: 0.08em 0.35em;
+  border-radius: 0.3em;
+  background: var(--tint);
+}
+.sa-chain li + li {
+  margin-left: 1.25em;
+}
+.sa-chain li + li::before {
+  content: "→";
+  position: absolute;
+  left: -1.05em;
+  color: var(--pen);
+  font-weight: 700;
+}
+.sa-chain.is-wrong li,
+.sa-matrix.is-wrong b,
+.sa-fig.is-wrong .sa-legend li {
+  background: linear-gradient(transparent 30%, var(--hl) 30%, var(--hl) 94%, transparent 94%);
+}
+.sa-chain.is-wrong li {
+  background-color: var(--tint);
+}
+.sa-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--n, 2), minmax(0, 1fr));
+  gap: 0.25mm;
+  border: 0.25mm solid var(--hair);
+  background: var(--hair);
+}
+.sa-grid > div {
+  display: grid;
+  align-content: start;
+  gap: 0.1em;
+  padding: 0.3em 0.4em;
+  background: #fff;
+}
+.sa-grid b {
+  font: 750 1.05em/1.1 var(--font-display);
+  font-stretch: 75%;
+  color: var(--pen);
+}
+.sa-fig {
+  position: relative;
+}
+.sa-fig-body {
+  display: flex;
+  gap: 0.6em;
+}
+.sa-fig.below .sa-fig-body {
+  flex-direction: column;
+}
+.sa-fig-img {
+  position: relative;
+  flex: none;
+  aspect-ratio: var(--ar);
+  width: min(100%, calc(var(--fig-max, 90mm) * var(--ar)));
+}
+.sa-fig.side .sa-fig-img {
+  width: min(58%, calc(var(--fig-max, 90mm) * var(--ar)));
+}
+.sa-fig-img img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0.2em;
+}
+.sa-pin,
+.sa-legend li::before {
+  width: 1.55em;
+  height: 1.55em;
+  border-radius: 50%;
+  background: var(--pen);
+  color: #fff;
+  font: 700 0.75em/1.55em var(--font-text);
+  text-align: center;
+}
+.sa-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 0.12em #fff;
+}
+.sa-legend {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: pin;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15em;
+}
+.sa-fig.side .sa-legend {
+  justify-content: space-around;
+  padding-left: 0.4em;
+}
+.sa-fig.below .sa-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.15em 0.6em;
+}
+.sa-legend li {
+  position: relative;
+  padding-left: 1.4em;
+}
+.sa-legend li::before {
+  counter-increment: pin;
+  content: counter(pin);
+  position: absolute;
+  left: 0;
+  top: 0.05em;
+}
+.sa-leads {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.sa-leads line {
+  stroke: var(--pen);
+  stroke-width: 0.6;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0; /* kein Rand → der Browser druckt weder Titel noch Adresse, Datum oder Seitenzahl */
+  }
+  html,
+  body {
+    background: #fff !important;
+  }
+  body:has(.sheet-view) .app {
+    display: block;
+    min-height: 0;
+  }
+  body:has(.sheet-view) :is(.topbar, .tabbar, .toasts),
+  .sheet-view > :not(.sheet-pages) {
+    display: none !important;
+  }
+  .sheet-view {
+    display: block;
+    width: auto;
+    margin: 0;
+    padding: 0;
+  }
+  .sheet-pages {
+    display: block;
+    zoom: 1 !important;
+  }
+  .sheet-page {
+    box-shadow: none;
+    break-after: page;
+  }
+  .sheet-page:last-child {
+    break-after: auto;
+  }
+}

@@ -54,6 +54,41 @@ function swotImage() {
   });
   return c.toDataURL("image/png");
 }
+// Hochkant-Grafik (Nachfragekurve), Beschriftungen schon übermalt wie beim Import: prüft Legende daneben mit Linien
+function curveImage() {
+  const c = document.createElement("canvas");
+  c.width = 480;
+  c.height = 600;
+  const x = c.getContext("2d");
+  x.fillStyle = "#fff";
+  x.fillRect(0, 0, 480, 600);
+  x.strokeStyle = "#18202f";
+  x.lineWidth = 4;
+  x.beginPath();
+  x.moveTo(60, 40);
+  x.lineTo(60, 540);
+  x.lineTo(440, 540);
+  x.stroke();
+  x.strokeStyle = "#2d47d8";
+  x.beginPath();
+  x.moveTo(90, 90);
+  x.quadraticCurveTo(160, 420, 420, 480);
+  x.stroke();
+  x.setLineDash([10, 8]);
+  x.strokeStyle = "#8a93a6";
+  x.beginPath();
+  x.moveTo(60, 330);
+  x.lineTo(205, 330);
+  x.lineTo(205, 540);
+  x.stroke();
+  return c.toDataURL("image/png");
+}
+const CURVE_SPOTS = [
+  { x: 0.02, y: 0.02, w: 0.2, h: 0.06, label: "Preis" },
+  { x: 0.74, y: 0.92, w: 0.22, h: 0.06, label: "Menge" },
+  { x: 0.6, y: 0.68, w: 0.3, h: 0.06, label: "Nachfragekurve" },
+  { x: 0.36, y: 0.5, w: 0.26, h: 0.06, label: "Gleichgewicht bei p* und x*" },
+];
 const SWOT_SPOTS = [0, 1, 2, 3].map((i) => ({ x: (30 + (i % 2) * 430 + 20) / 900, y: (30 + Math.floor(i / 2) * 280 + 20) / 600, w: 200 / 900, h: 50 / 600, label: ["Stärken", "Schwächen", "Chancen", "Risiken"][i] }));
 
 const firstIdx = (d) => Math.min(...db.units.filter((u) => u.document_id === d.id).map((u) => u.idx));
@@ -63,14 +98,17 @@ const db = {
     ? []
     : [
         { id: 1, name: "Mikroökonomie", exam_date: day(-23), created_at: 1, owner_id: 1, shared: false, exam_focus: "Marktgleichgewicht\nPreiselastizität der Nachfrage", exam_hints: ["Klausurrelevant sind Kapitel 1 bis 3 und die Elastizitäten", "Keine Fragen zur Spieltheorie"] },
-        { id: 2, name: "Wirtschaftsinformatik", exam_date: day(-40), created_at: 2, owner_id: 1, shared: false },
+        { id: 2, name: "Wirtschaftsinformatik", exam_date: day(-40), created_at: 2, owner_id: 1, shared: false, exam_focus: "SWOT-Analyse" },
       ],
   documents: [
     { id: 1, course_id: 1, name: "VL01_Markt_und_Preis.pdf" },
     { id: 2, course_id: 1, name: "VL02_Elastizitaeten.pdf" },
     { id: 3, course_id: 2, name: "WI03_Strategische_Analyse.pdf" },
   ],
-  figures: [{ id: 1, unit_id: 8, page: 4, image: swotImage() }],
+  figures: [
+    { id: 1, unit_id: 8, page: 4, image: swotImage() },
+    { id: 2, unit_id: 2, page: 9, image: curveImage() },
+  ],
   units: [
     { id: 9, course_id: 1, document_id: 1, idx: -1, page_from: 1, page_to: 2, title: "Organisatorisches", summary: "Termine der Vorlesung, Ablauf der Klausur und die Literaturliste.", status: "orga", q_state: 0 },
     { id: 1, course_id: 1, document_id: 1, idx: 0, page_from: 1, page_to: 6, orga: 1, title: "Angebot und Nachfrage", summary: "Wie Käufer und Verkäufer auf Preise reagieren und warum Nachfragekurven fallen und Angebotskurven steigen.", status: "ready", q_state: 2 },
@@ -80,7 +118,7 @@ const db = {
     { id: 5, course_id: 1, document_id: 2, idx: 4, page_from: 6, page_to: 10, title: "Kreuzpreis- und Einkommenselastizität", summary: "Substitute, Komplemente und was ein höheres Einkommen mit der Nachfrage macht.", status: "ready", q_state: 1 },
     { id: 6, course_id: 1, document_id: 2, idx: 5, page_from: 11, page_to: 15, title: "Seiten 11-15", summary: "", status: "pending", q_state: 0 },
     { id: 7, course_id: 1, document_id: 2, idx: 6, page_from: 16, page_to: 19, title: "Seiten 16-19", summary: "", status: "pending", q_state: 0 },
-    { id: 8, course_id: 2, document_id: 3, idx: 0, page_from: 1, page_to: 8, title: "SWOT-Analyse", summary: "Wie man interne Stärken und Schwächen mit externen Chancen und Risiken verbindet und daraus Strategien ableitet.", status: "ready", q_state: 2 },
+    { id: 8, course_id: 2, document_id: 3, idx: 0, page_from: 1, page_to: 8, exam: ["SWOT-Analyse"], title: "SWOT-Analyse", summary: "Wie man interne Stärken und Schwächen mit externen Chancen und Risiken verbindet und daraus Strategien ableitet.", status: "ready", q_state: 2 },
   ],
   terms: [
     [1, "Nachfragekurve", "Zeigt, welche Menge Käufer bei jedem Preis kaufen möchten."],
@@ -109,6 +147,7 @@ const db = {
     [2, "mc", "Was passiert bei einem Preis über dem Gleichgewichtspreis?", ["Es entsteht ein Angebotsüberschuss", "Es entsteht ein Nachfrageüberschuss", "Der Markt ist im Gleichgewicht", "Die Nachfragekurve verschiebt sich"], "Es entsteht ein Angebotsüberschuss", "Bei hohem Preis bieten Verkäufer mehr an, als Käufer haben wollen."],
     [2, "fill_blank", "Im Gleichgewicht sind angebotene und nachgefragte ___ gleich.", ["Menge", "Kosten", "Elastizität", "Nutzen"], "Menge", "Der Gleichgewichtspreis gleicht die Mengen aus."],
     [2, "true_false", "Bei einem Nachfrageüberschuss steigt der Preis tendenziell.", ["Richtig", "Falsch"], "Richtig", "Knappheit lässt Käufer mehr bieten."],
+    [2, "label", "Beschrifte das Preis-Mengen-Diagramm.", [], "", "Der Preis steht senkrecht, die Menge waagerecht.", { spots: CURVE_SPOTS, figure_id: 2 }],
     [3, "mc", "Der Preis für Tinte steigt stark. Was passiert mit der Nachfrage nach Druckern?", ["Sie sinkt", "Sie steigt", "Sie bleibt gleich", "Sie wird unendlich elastisch"], "Sie sinkt", "Drucker und Tinte sind Komplemente."],
     [4, "mc", "Die Elastizität beträgt -0,4. Wie reagiert die Nachfrage?", ["Unelastisch", "Elastisch", "Vollkommen elastisch", "Gar nicht"], "Unelastisch", "Der Betrag ist kleiner als 1."],
     [8, "sort", "Ordne die Aussagen den vier Feldern der SWOT-Analyse zu.", [], "", "Stärken und Schwächen liegen im Unternehmen, Chancen und Risiken kommen von außen.", {
@@ -146,6 +185,9 @@ const db = {
 };
 if (q.has("empty")) db.units = [];
 const visible = () => db.questions.filter((x) => !x.hidden);
+// Hilfsblatt: Kurztexte der KI je Einheit (wie units.sheet); zuletzt falsch beantwortet = diese Fragen
+const sheetParts = new Map();
+const WRONG = new Set([5, 6, 11, 14]);
 let user = q.has("server") && !q.has("login") ? { name: "Alex", admin: true } : null;
 const sessions = [
   { id: 1, label: "Firefox · Linux", ip: "192.168.1.20", last_seen: now() - 60, current: true },
@@ -561,6 +603,47 @@ const handlers = {
     if (!options.some((o) => norm(o) === norm(answer))) throw "So geht die Frage nicht: Die richtige Antwort muss unter den Optionen stehen.";
     Object.assign(x, { prompt: prompt.trim(), options, answer: options.find((o) => norm(o) === norm(answer)), why: why.trim() });
     return full(x);
+  },
+  // Wie api::sheet. ?dense vervielfacht den Stoff, um den Satz über mehrere Seiten zu prüfen.
+  sheet: ({ courseId }) => {
+    const weak = (x) => (WRONG.has(x.id) ? 1 : x.box === 0 ? 0.7 : x.box <= 2 ? 0.4 : 0.1);
+    const base = db.units
+      .filter((u) => u.course_id === courseId && u.status === "ready")
+      .sort((a, b) => a.idx - b.idx)
+      .flatMap((u) => {
+        const qs = db.questions.filter((x) => x.unit_id === u.id);
+        const seen = qs.filter((x) => !x.hidden);
+        if (qs.length && !seen.length) return [];
+        return [
+          {
+            id: u.id,
+            title: u.title,
+            summary: u.summary,
+            core: !!u.exam?.length || seen.some((x) => x.marked),
+            weak: seen.length ? seen.reduce((t, x) => t + weak(x), 0) / seen.length : 0.7,
+            points: sheetParts.get(u.id) ?? null,
+            terms: db.terms.filter((t) => t.unit_id === u.id).map(({ term, definition }) => ({ term, definition })),
+            questions: seen
+              .filter((x) => ["order", "sort", "label"].includes(x.kind) || WRONG.has(x.id))
+              .map((x) => ({ ...x, image: x.kind === "label" ? (db.figures.find((f) => f.id === x.figure_id)?.image ?? null) : null, wrong: WRONG.has(x.id) })),
+          },
+        ];
+      });
+    const units = q.has("dense") ? [1, 2, 3, 4, 5, 6].flatMap((n) => base.map((u) => ({ ...u, id: u.id * 100 + n, title: n > 1 ? `${u.title} ${n}` : u.title }))) : base;
+    return { units, pending: db.units.filter((u) => u.course_id === courseId && u.status === "pending").length };
+  },
+  sheet_part: async ({ unitId }) => {
+    await new Promise((r) => setTimeout(r, 400));
+    const id = unitId > 99 ? Math.floor(unitId / 100) : unitId;
+    const u = db.units.find((x) => x.id === id);
+    const terms = db.terms.filter((t) => t.unit_id === id);
+    const p = {
+      kern: u.summary,
+      punkte: terms.slice(0, 4).map((t) => `${t.term}: ${t.definition}`),
+      folge: id === 2 ? ["Preis zu hoch", "Angebotsüberschuss", "Verkäufer senken den Preis", "Gleichgewicht"] : [],
+    };
+    sheetParts.set(id, p);
+    return p;
   },
   hide_question: ({ questionId, hidden }) => (db.questions.find((x) => x.id === questionId).hidden = hidden),
   mark_question: ({ questionId, marked }) => (db.questions.find((x) => x.id === questionId).marked = marked),

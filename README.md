@@ -91,6 +91,28 @@ Danach ordnet die KI jede Einheit den Themen zu (kurzer Aufruf mit Titel, Zusamm
 - **Für die Klausur merken:** In der Lektion über `⋯` oder auf der Lernkarte. Das gilt nur für dich.
 - **Prüfungstraining:** Lernpfad → „Prüfungsthemen üben“ oder Wiederholen → „Für die Klausur“. Es nimmt die Fragen der relevanten Einheiten und deine gemerkten, fällige zuerst.
 
+### Hilfsblatt zum Mitnehmen
+
+Darf man ein Blatt mit in die Prüfung nehmen? Lernpfad → **Hilfsblatt zum Mitnehmen** (sobald Schwerpunkte eingetragen sind). Du wählst 1–4 Seiten und die Kopfzeile, z. B. Name und Matrikelnummer. Leere Einträge werden zur Linie zum Ausfüllen. Dann druckst du oder speicherst als PDF. Am Rand druckt die App nichts mit, keinen Titel, kein Datum, keine Seitenzahl.
+
+- **Was draufkommt, entscheidet der Code:** zuerst die prüfungsrelevanten Einheiten, darin zuerst, was du zuletzt falsch hattest oder nie geübt hast. Ausgeblendete Fragen zählen nicht; sind alle Fragen einer Einheit ausgeblendet, fehlt sie ganz. Bleibt Platz, kommt der übrige Stoff des Kurses dazu.
+- **Bausteine:**
+  - Titel mit Kernsatz
+  - Stolperstellen als fertiger Satz, die richtige Antwort gelb markiert
+  - Kurzfakten
+  - Abläufe als Pfeilkette
+  - Matrizen
+  - Begriffe
+  - Grafiken aus dem Skript mit nummerierten Punkten an den Stellen der Beschriftung. Bei hochkant stehenden Grafiken steht die Legende daneben, mit Linien zu den Punkten.
+- **Die KI schreibt nur die Kurztexte** (Kernsatz, 2–5 Fakten, Ablauf) je Einheit, einmal und für alle im Kurs gleich. Prüfungsrelevante Einheiten bekommen sie schon im Hintergrund, fehlende schreibt sie beim Öffnen mit Vortritt. Jeder Satz muss wie der Klausur-Hinweis aus dem Material stammen; Organisatorisches und Dopplungen fliegen raus, ein Ablauf zählt nur ganz (3–6 Schritte). Ohne KI besteht das Blatt aus Zusammenfassung, Stolperstellen, Begriffen und Grafiken. Neue Schwerpunkte oder ein neu analysierter Abschnitt → neue Kurztexte.
+- **Jede Seite wird voll:**
+  - Die Oberfläche misst jeden Baustein in echter Größe und nimmt die größte Schrift (6,5–9 pt), bei der der ganze Prüfungsstoff auf die Seiten passt.
+  - Dann füllt sie nach Wichtigkeit auf. Zuletzt kommen kleine Begriffe, die Lücken stopfen.
+  - Bleibt Platz, wird die Schrift größer, erst in drei Spalten, bei sehr wenig Stoff in zwei breiteren (bis 12 pt).
+  - Passt eine Grafik nicht mehr in die Spalte, füllt Text die Lücke und die Grafik kommt in die nächste Spalte. Der Rest einer Spalte verteilt sich unsichtbar auf die Abstände.
+  - Passt nicht alles oder reicht der Stoff nicht, sagt die App das unter dem Knopf.
+- **Drucken:** PC-App und Browser (auch am Handy über deinen Server). Die Handy-Apps können nicht drucken (Android/iOS-WebView ohne Druckfunktion).
+
 ### Eigene Aufgaben
 
 Auf der Lernkarte unter „Fragen dieser Einheit“ → **Aufgabe hinzufügen**:

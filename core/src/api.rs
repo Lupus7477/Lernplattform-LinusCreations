@@ -46,7 +46,7 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
     }
     // Während eines Battles keine Lösungen über die normalen Befehle (sonst ließe sich jede Antwort vorher nachschlagen)
     // und keine Änderungen an Fragen (sonst ließe sich die Lösung passend umschreiben).
-    if matches!(cmd, "answer" | "question" | "unit_questions" | "update_question" | "create_question" | "delete_question") && in_battle(&c.db.lock().unwrap(), who)? {
+    if matches!(cmd, "answer" | "question" | "unit_questions" | "sheet" | "update_question" | "create_question" | "delete_question") && in_battle(&c.db.lock().unwrap(), who)? {
         return Err(IN_BATTLE.into());
     }
     match cmd {
@@ -203,6 +203,8 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
             ok(unit_terms(&c.db.lock().unwrap(), &format!("WHERE {} AND (t.term LIKE ?1 OR t.definition LIKE ?1)", can_see("?2")), params![like, who.id])?)
         }
         "explain" => ok(explain(c, who, args!(v, { unit_id: i64 }), on_token)?),
+        "sheet" => ok(sheet(c, who, args!(v, { course_id: i64 }))?),
+        "sheet_part" => ok(sheet_part(c, who, args!(v, { unit_id: i64 }))?),
         "ask" => {
             let (unit_id, messages) = args!(v, { unit_id: Option<i64>, messages: Vec<ChatIn> });
             ok(ask(c, who, unit_id, messages, on_token)?)
@@ -632,7 +634,7 @@ fn update_course(c: &Core, who: &Who, id: i64, name: &str, exam_date: Option<Str
     if let Some(f) = exam_focus(focus) {
         let changed = tx.execute("UPDATE courses SET exam_focus = ?1 WHERE id = ?2 AND exam_focus != ?1", params![f, id]).map_err(err)?;
         if changed > 0 {
-            tx.execute("UPDATE units SET exam = NULL WHERE course_id = ?1", [id]).map_err(err)?;
+            tx.execute("UPDATE units SET exam = NULL, sheet = NULL WHERE course_id = ?1", [id]).map_err(err)?;
         }
     }
     match (share, members) {
@@ -833,6 +835,179 @@ fn explain(c: &Core, who: &Who, unit_id: i64, on_token: &mut dyn FnMut(&str)) ->
         .map_err(err)?;
     c.db.lock().unwrap().execute("UPDATE units SET explanation = ?1 WHERE id = ?2", params![out, unit_id]).map_err(err)?;
     Ok(out)
+}
+
+// ---------- Hilfsblatt ----------
+
+/// Eine Frage, wie das Hilfsblatt sie braucht: mit Lösung. Abläufe, Matrizen und Grafiken immer, die übrigen nur als Stolperstelle.
+#[derive(Serialize)]
+struct SheetQuestion {
+    kind: String,
+    prompt: String,
+    answer: String,
+    why: String,
+    /// Schritte in richtiger Reihenfolge (order)
+    options: Vec<String>,
+    groups: Vec<Group>,
+    spots: Vec<Spot>,
+    /// data:-URL der Grafik (label)
+    image: Option<String>,
+    /// Von mir zuletzt falsch beantwortet
+    wrong: bool,
+}
+
+#[derive(Serialize)]
+struct SheetTerm {
+    term: String,
+    definition: String,
+}
+
+#[derive(Serialize)]
+struct SheetUnit {
+    id: i64,
+    title: String,
+    summary: String,
+    /// Passt zu den Prüfungsschwerpunkten oder enthält eine von mir gemerkte Frage
+    core: bool,
+    /// Wie unsicher ich hier bin: 0 = sitzt, 1 = zuletzt alles falsch. Ohne Fragen: ungelernt.
+    weak: f64,
+    /// Von der KI verdichtet; None = noch nicht geschrieben (`sheet_part`)
+    points: Option<import::SheetPoints>,
+    terms: Vec<SheetTerm>,
+    questions: Vec<SheetQuestion>,
+}
+
+#[derive(Serialize)]
+struct SheetOut {
+    units: Vec<SheetUnit>,
+    /// Einheiten, die die KI noch vorbereitet oder den Schwerpunkten zuordnet
+    pending: i64,
+}
+
+/// Unsicherheit einer Frage für mich: zuletzt falsch > nie gelernt > wackelt > sitzt. Gemerkt zählt mindestens wie „wackelt“.
+fn sheet_weak(box_: i64, wrong: bool, marked: bool) -> f64 {
+    let w: f64 = if wrong { 1.0 } else if box_ == 0 { 0.7 } else if box_ <= 2 { 0.4 } else { 0.1 };
+    if marked { w.max(0.6) } else { w }
+}
+
+/// Alles fürs Hilfsblatt eines Kurses, ohne KI. Auswahl und Anordnung macht die Oberfläche (sie misst, was aufs Papier passt).
+/// Ausgeblendete Fragen zählen nicht; Einheiten, deren Fragen ich alle ausgeblendet habe, fehlen ganz.
+fn sheet(c: &Core, who: &Who, course_id: i64) -> R<SheetOut> {
+    let conn = c.db.lock().unwrap();
+    role(&conn, who, course_id)?;
+    let mut units: Vec<SheetUnit> = Vec::new();
+    {
+        let mut st = conn
+            .prepare("SELECT id, title, summary, COALESCE(exam, '[]') != '[]', sheet FROM units WHERE course_id = ?1 AND status = 'ready' ORDER BY idx")
+            .map_err(err)?;
+        let rows = st
+            .query_map([course_id], |r| {
+                let points: Option<String> = r.get(4)?;
+                Ok(SheetUnit {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    summary: r.get(2)?,
+                    core: r.get(3)?,
+                    weak: 0.0,
+                    points: points.and_then(|p| serde_json::from_str(&p).ok()),
+                    terms: vec![],
+                    questions: vec![],
+                })
+            })
+            .map_err(err)?;
+        for u in rows {
+            units.push(u.map_err(err)?);
+        }
+    }
+    let at: HashMap<i64, usize> = units.iter().enumerate().map(|(i, u)| (u.id, i)).collect();
+    let mut tally: HashMap<i64, (f64, usize)> = HashMap::new(); // Einheit → (Summe der Unsicherheit, sichtbare Fragen)
+    {
+        let mut st = conn
+            .prepare(
+                "SELECT q.unit_id, q.kind, q.prompt, q.answer, q.why, q.options, q.groups, q.spots, f.image,
+                   COALESCE(p.box, 0), COALESCE(p.wrong, 0), COALESCE(p.marked, 0), COALESCE(p.hidden, 0)
+                 FROM questions q JOIN units u ON u.id = q.unit_id
+                 LEFT JOIN progress p ON p.question_id = q.id AND p.user_id = ?2
+                 LEFT JOIN figures f ON f.id = q.figure_id AND q.kind = 'label'
+                 WHERE u.course_id = ?1 AND u.status = 'ready' ORDER BY q.id",
+            )
+            .map_err(err)?;
+        let mut rows = st.query(params![course_id, who.id]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let (unit, kind, box_, wrong, marked, hidden): (i64, String, i64, bool, bool, bool) =
+                (r.get(0).map_err(err)?, r.get(1).map_err(err)?, r.get(9).map_err(err)?, r.get(10).map_err(err)?, r.get(11).map_err(err)?, r.get(12).map_err(err)?);
+            let t = tally.entry(unit).or_default();
+            if hidden {
+                continue;
+            }
+            t.0 += sheet_weak(box_, wrong, marked);
+            t.1 += 1;
+            let Some(&i) = at.get(&unit) else { continue };
+            units[i].core |= marked;
+            let image: Option<String> = r.get(8).map_err(err)?;
+            let keep = match kind.as_str() {
+                "order" | "sort" => true,
+                "label" => image.is_some(),
+                _ => wrong,
+            };
+            if !keep {
+                continue;
+            }
+            let json = |i: usize| -> R<String> { r.get(i).map_err(err) };
+            units[i].questions.push(SheetQuestion {
+                kind,
+                prompt: json(2)?,
+                answer: json(3)?,
+                why: json(4)?,
+                options: serde_json::from_str(&json(5)?).unwrap_or_default(),
+                groups: serde_json::from_str(&json(6)?).unwrap_or_default(),
+                spots: serde_json::from_str(&json(7)?).unwrap_or_default(),
+                image,
+                wrong,
+            });
+        }
+    }
+    {
+        let mut st = conn.prepare("SELECT t.unit_id, t.term, t.definition FROM terms t JOIN units u ON u.id = t.unit_id WHERE u.course_id = ?1 ORDER BY t.id").map_err(err)?;
+        let mut rows = st.query([course_id]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            if let Some(&i) = at.get(&r.get(0).map_err(err)?) {
+                units[i].terms.push(SheetTerm { term: r.get(1).map_err(err)?, definition: r.get(2).map_err(err)? });
+            }
+        }
+    }
+    units.retain(|u| tally.get(&u.id).map_or(true, |t| t.1 > 0));
+    for u in &mut units {
+        u.weak = tally.get(&u.id).map_or(0.7, |&(sum, seen)| sum / seen as f64);
+    }
+    let pending = conn
+        .query_row(
+            "SELECT COUNT(*) FROM units u JOIN courses c ON c.id = u.course_id
+             WHERE u.course_id = ?1 AND (u.status = 'pending' OR (u.status = 'ready' AND u.exam IS NULL AND c.exam_focus != ''))",
+            [course_id],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    Ok(SheetOut { units, pending })
+}
+
+/// Hilfsblatt-Text einer Einheit: einmal von der KI schreiben lassen (mit Vortritt), danach aus der Datenbank, für alle im Kurs gleich.
+fn sheet_part(c: &Core, who: &Who, unit_id: i64) -> R<import::SheetPoints> {
+    let (title, text, cached, exam) = {
+        let conn = c.db.lock().unwrap();
+        unit_role(&conn, who, unit_id)?;
+        conn.query_row("SELECT title, source_text, orga, sheet, exam FROM units WHERE id = ?1", [unit_id], |r| {
+            let (source, orga): (String, Option<String>) = (r.get(1)?, r.get(2)?);
+            Ok((r.get::<_, String>(0)?, import::learn_text(&source, orga.as_deref()), r.get::<_, Option<String>>(3)?, topics(r.get(4)?)))
+        })
+        .map_err(err)?
+    };
+    if let Some(p) = cached.and_then(|s| serde_json::from_str(&s).ok()) {
+        return Ok(p);
+    }
+    let p = import::sheet_points(&c.ai, &title, &text, &exam, true).map_err(err)?;
+    c.db.lock().unwrap().execute("UPDATE units SET sheet = ?1 WHERE id = ?2", params![serde_json::to_string(&p).map_err(err)?, unit_id]).map_err(err)?;
+    Ok(p)
 }
 
 #[derive(Deserialize)]
@@ -2541,6 +2716,46 @@ mod tests {
         share(json!({ "id": course, "name": "Mikro", "share": "none" }));
         assert!(!sees(&U2) && !sees(&U3));
         assert!(run(&c, &crate::LOCAL, "update_course", json!({ "id": course, "name": "Mikro", "share": "egal" })).is_err());
+    }
+
+    #[test]
+    fn sheet_takes_my_weak_spots_and_skips_hidden() {
+        use serde_json::json;
+        let dir = tmp("sheet");
+        let c = core(&dir);
+        let (course, unit, q, q2) = seed(&c);
+        c.db.lock().unwrap().execute_batch(&format!(
+            "UPDATE units SET exam = '[\"Nachfrage\"]', sheet = '{{\"kern\":\"Die Nachfrage fällt.\",\"punkte\":[],\"folge\":[]}}' WHERE id = 30;
+             INSERT INTO units(id, course_id, document_id, idx, page_from, page_to, title, source_text, status) VALUES(32, 10, 20, 1, 4, 4, 'Angebot', 'Text', 'ready');
+             INSERT INTO questions(id, unit_id, kind, prompt, options, answer) VALUES(42, 32, 'mc', 'Wie verläuft das Angebot?', '[]', 'steigend');
+             INSERT INTO questions(id, unit_id, kind, prompt, options, answer, figure_id) VALUES(43, 30, 'order', 'Ordne', '[\"A\",\"B\",\"C\"]', 'A → B → C', NULL);
+             INSERT INTO terms(unit_id, term, definition) VALUES(30, 'Nachfragekurve', 'Menge je Preis');
+             INSERT INTO progress(user_id, question_id, box, wrong) VALUES(1, {q}, 1, 1), (1, {q2}, 4, 0);"
+        ))
+        .unwrap();
+        let s = run(&c, &crate::LOCAL, "sheet", json!({ "courseId": course })).unwrap();
+        let u = &s["units"][0];
+        assert_eq!((u["id"].as_i64(), u["core"].as_bool(), u["points"]["kern"].as_str()), (Some(unit), Some(true), Some("Die Nachfrage fällt.")));
+        // Falsch beantwortet (1.0), sitzt (0.1), Ablauf nie geübt (0.7) → Mittel 0.6; die sitzende MC-Frage fehlt, der Ablauf kommt immer
+        assert!((u["weak"].as_f64().unwrap() - 0.6).abs() < 1e-9);
+        let kinds: Vec<&str> = u["questions"].as_array().unwrap().iter().map(|q| q["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, vec!["true_false", "order"]);
+        assert_eq!(u["questions"][0]["answer"], "Richtig");
+        assert_eq!(u["terms"][0]["term"], "Nachfragekurve");
+        // Nicht prüfungsrelevant: Füllstoff, nie geübt
+        assert_eq!((s["units"][1]["core"].as_bool(), s["units"][1]["weak"].as_f64()), (Some(false), Some(0.7)));
+        // Alle Fragen einer Einheit ausgeblendet → sie fehlt ganz; für andere bleibt sie
+        run(&c, &crate::LOCAL, "hide_question", json!({ "questionId": 42, "hidden": true })).unwrap();
+        assert_eq!(run(&c, &crate::LOCAL, "sheet", json!({ "courseId": course })).unwrap()["units"].as_array().unwrap().len(), 1);
+        run(&c, &crate::LOCAL, "update_course", json!({ "id": course, "name": "Mikro", "share": "all" })).unwrap();
+        assert_eq!(run(&c, &U2, "sheet", json!({ "courseId": course })).unwrap()["units"].as_array().unwrap().len(), 2);
+        assert_eq!(run(&c, &U3, "sheet", json!({ "courseId": 99 })).unwrap_err(), DENIED);
+        // Geschriebener Text kommt ohne KI aus der Datenbank; neue Schwerpunkte → neu schreiben
+        assert_eq!(run(&c, &U2, "sheet_part", json!({ "unitId": unit })).unwrap()["kern"], "Die Nachfrage fällt.");
+        run(&c, &crate::LOCAL, "update_course", json!({ "id": course, "name": "Mikro", "examFocus": "Angebot" })).unwrap();
+        let sheet: Option<String> = c.db.lock().unwrap().query_row("SELECT sheet FROM units WHERE id = 30", [], |r| r.get(0)).unwrap();
+        assert_eq!(sheet, None);
+        assert!(run(&c, &crate::LOCAL, "sheet_part", json!({ "unitId": unit })).is_err()); // KI fehlt im Test
     }
 
     #[test]

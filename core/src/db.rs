@@ -187,6 +187,13 @@ CREATE INDEX battles_b_course ON battles(b_course);
 PRAGMA user_version = 8;
 ";
 
+/// Version 9: Hilfsblatt. `units.sheet` = von der KI verdichteter Stoff der Einheit (Kernsatz, Fakten, Ablauf) als JSON,
+/// vom Code gegen das Material geprüft, für alle im Kurs gleich. NULL = noch nicht geschrieben.
+const V9: &str = "
+ALTER TABLE units ADD COLUMN sheet TEXT;
+PRAGMA user_version = 9;
+";
+
 pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(SCHEMA)?;
@@ -221,6 +228,9 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
     }
     if version < 8 {
         conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; BEGIN; {V8} COMMIT; PRAGMA foreign_keys = ON;"))?;
+    }
+    if version < 9 {
+        conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; BEGIN; {V9} COMMIT; PRAGMA foreign_keys = ON;"))?;
     }
     Ok(conn)
 }
@@ -261,6 +271,7 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> rusqlite::Resul
 /// 3. noch nicht analysierte Abschnitte
 /// 4. Prüfungsthemen der übrigen Einheiten
 /// 5. Fragen geänderter Abschnitte prüfen (PDF ersetzt)
+/// 5b. Hilfsblatt-Texte prüfungsrelevanter Einheiten vorab schreiben (sonst wartet man beim Öffnen auf jede Einheit)
 /// 6. Motivationstexte eines Kurses schreiben (nur wenn sonst nichts ansteht)
 pub enum Task {
     Questions { unit_id: i64, level: i64, text: String, topics: Vec<String> },
@@ -271,6 +282,7 @@ pub enum Task {
     Recheck { unit_id: i64, text: String },
     /// `part` = „names“ (Titel und Erfolge) oder ein Anlass für Motivationstexte
     Motivation { course_id: i64, part: &'static str },
+    Sheet { unit_id: i64, title: String, text: String, topics: Vec<String> },
 }
 
 fn json_list(s: Option<String>) -> Vec<String> {
@@ -353,6 +365,19 @@ pub fn next_task(conn: &Connection) -> rusqlite::Result<Option<Task>> {
     if r.is_some() {
         return Ok(r);
     }
+    let s = conn
+        .query_row(
+            "SELECT id, title, source_text, orga, exam FROM units WHERE status = 'ready' AND sheet IS NULL AND COALESCE(exam, '[]') != '[]' ORDER BY course_id, idx LIMIT 1",
+            [],
+            |r| {
+                let (source, orga): (String, Option<String>) = (r.get(2)?, r.get(3)?);
+                Ok(Task::Sheet { unit_id: r.get(0)?, title: r.get(1)?, text: crate::import::learn_text(&source, orga.as_deref()), topics: json_list(r.get(4)?) })
+            },
+        )
+        .optional()?;
+    if s.is_some() {
+        return Ok(s);
+    }
     Ok(crate::motivation::wanted_cheers(conn).map(|(course_id, part)| Task::Motivation { course_id, part }))
 }
 
@@ -392,7 +417,7 @@ mod tests {
         }
         let conn = open(&path).unwrap();
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         // Lektion ohne Einheit: nur ein Kurs → gehört zu ihm
         let courses: Vec<Option<i64>> = column(&conn, "SELECT course_id FROM lessons ORDER BY id", []).unwrap();
         assert_eq!(courses, vec![Some(5), Some(5)]);

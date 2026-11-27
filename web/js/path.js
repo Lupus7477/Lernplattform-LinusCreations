@@ -48,6 +48,8 @@ async function content() {
   if (course.exam > 0) {
     head.append(h("a.btn.secondary", { href: `#/lesson/exam-${course.id}` }, icon("target"), `Prüfungsthemen üben (${course.exam})`));
   }
+  // Hilfsblatt für die Prüfung: nur mit eingetragenen Schwerpunkten
+  if (course.exam_focus) head.append(h("a.btn.secondary", { href: `#/sheet/${course.id}` }, icon("file-pdf"), "Hilfsblatt zum Mitnehmen"));
 
   return [aiNotice(), head, pathOf(units, course)].filter(Boolean);
 }

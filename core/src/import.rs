@@ -419,12 +419,58 @@ fn grounded(q: &Question, text: &str) -> bool {
 
 /// JSON-Antwort mit einer Grammatik, die erst zur Laufzeit feststeht (Enums aus der Aufgabe).
 pub(crate) fn ask_json<T: DeserializeOwned>(ai: &Ai, user: String, schema: &Value, max_tokens: usize) -> Result<T, AiError> {
+    ask_json_by(ai, user, schema, max_tokens, false)
+}
+
+/// Wie [`ask_json`]; `now` = aus der Oberfläche, mit Vortritt vor dem Hintergrund-Worker.
+fn ask_json_by<T: DeserializeOwned>(ai: &Ai, user: String, schema: &Value, max_tokens: usize, now: bool) -> Result<T, AiError> {
     let g = llama_cpp_2::json_schema_to_grammar(&schema.to_string()).map_err(|e| AiError::Failed(format!("Grammatik: {e}")))?;
-    let raw = ai.generate_background(
-        Gen { messages: vec![Msg { role: "system", content: SYSTEM.into() }, Msg { role: "user", content: user }], grammar: Some(&g), max_tokens, temperature: 0.1 },
-        |_| {},
-    )?;
+    let gen = Gen { messages: vec![Msg { role: "system", content: SYSTEM.into() }, Msg { role: "user", content: user }], grammar: Some(&g), max_tokens, temperature: 0.1 };
+    let raw = if now { ai.generate(gen, |_| {}) } else { ai.generate_background(gen, |_| {}) }?;
     serde_json::from_str(&raw).map_err(|e| AiError::Failed(format!("Antwort unlesbar: {e}")))
+}
+
+/// Stoff einer Einheit für das Hilfsblatt. Leer = nichts davon stand so im Material (das Blatt nimmt dann die Zusammenfassung).
+#[derive(Deserialize, Serialize, Default, Debug, PartialEq)]
+pub struct SheetPoints {
+    pub kern: String,
+    pub punkte: Vec<String>,
+    /// Schritte eines Ablaufs oder einer Ursache-Wirkungs-Kette, sonst leer
+    pub folge: Vec<String>,
+}
+
+/// Die KI verdichtet eine Einheit für das Hilfsblatt; der Code behält nur, was im Material steht ([`clean_sheet`]).
+pub fn sheet_points(ai: &Ai, title: &str, text: &str, topics: &[String], now: bool) -> Result<SheetPoints, AiError> {
+    let schema = json!({"type": "object", "required": ["kern", "punkte", "folge"], "properties": {
+        "kern": {"type": "string", "maxLength": 140},
+        "punkte": {"type": "array", "minItems": 2, "maxItems": 5, "items": {"type": "string", "maxLength": 110}},
+        "folge": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 45}}}});
+    let focus = if topics.is_empty() { String::new() } else { format!("\nPrüfungsschwerpunkt: {}.", topics.join("; ")) };
+    let text: String = text.chars().take(4500).collect();
+    let user = format!(
+        "Lernmaterial zum Thema „{title}“:\n<<<\n{text}\n>>>{focus}\n\n\
+         Schreibe den Inhalt für ein Hilfsblatt, das man in die Prüfung mitnehmen darf: knapp, im Stichpunkt-Stil, ohne Einleitung.\n\
+         - kern: der wichtigste Satz zu diesem Thema.\n\
+         - punkte: 2 bis 5 Fakten, die man in der Prüfung nachschlagen will: Definitionen, Formeln, Bedingungen, Unterschiede.\n\
+         - folge: Beschreibt das Material einen Ablauf oder eine Ursache-Wirkungs-Kette? Dann ihre 3 bis 6 Schritte in je wenigen Worten, sonst eine leere Liste.\n\
+         Nur was im Material steht."
+    );
+    let r: SheetPoints = ask_json_by(ai, user, &schema, 450, now)?;
+    Ok(clean_sheet(r, &text))
+}
+
+/// Jeder Satz muss aus dem Material stammen (wie der Klausur-Hinweis); Organisatorisches und Dopplungen fliegen raus.
+/// Ein Ablauf zählt nur ganz: 3 bis 6 verschiedene Schritte.
+pub fn clean_sheet(r: SheetPoints, text: &str) -> SheetPoints {
+    let tidy = |s: &str| s.trim().trim_start_matches(['-', '•', '*', '–']).trim().to_string();
+    let ok = |s: &str| hint_grounded(s, text) && !words(s).iter().any(|w| BANNED_WORDS.contains(&w.as_str()));
+    let kern = Some(tidy(&r.kern)).filter(|k| ok(k)).unwrap_or_default();
+    let mut seen = HashSet::from([normalize(&kern)]);
+    let punkte = r.punkte.iter().map(|p| tidy(p)).filter(|p| ok(p) && seen.insert(normalize(p))).collect();
+    let folge: Vec<String> = r.folge.iter().map(|s| tidy(s)).filter(|s| !s.is_empty()).collect();
+    let mut steps = HashSet::new();
+    let whole = (3..=6).contains(&folge.len()) && folge.iter().all(|s| steps.insert(normalize(s))) && ok(&folge.join(" "));
+    SheetPoints { kern, punkte, folge: if whole { folge } else { vec![] } }
 }
 
 /// Selbstprüfung: Die KI löst ihre Aufgabe ein zweites Mal, ohne die Lösung zu sehen.
@@ -699,6 +745,7 @@ pub fn spawn_worker(db: Db, ai: Arc<Ai>, wake: Receiver<()>, notify: impl Fn(i64
             Task::Questions { unit_id, level, .. } => format!("Fragen Einheit {unit_id} (Stufe {level})"),
             Task::Recheck { unit_id, .. } => format!("Prüfung Einheit {unit_id}"),
             Task::Motivation { course_id, part } => format!("Motivation Kurs {course_id} „{part}“"),
+            Task::Sheet { unit_id, .. } => format!("Hilfsblatt Einheit {unit_id}"),
         };
         match run_task(&db, &ai, task, &notify) {
             Ok(course_id) => {
@@ -743,9 +790,9 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
                 )
                 .unwrap_or(0);
             let title = if earlier > 0 { format!("{base} (Teil {})", earlier + 1) } else { base };
-            // Neu analysiert = neuer Text: Prüfungsthemen neu prüfen (exam NULL). orga NULL (Nutzer will alles) bleibt NULL.
+            // Neu analysiert = neuer Text: Prüfungsthemen und Hilfsblatt neu (exam, sheet NULL). orga NULL (Nutzer will alles) bleibt NULL.
             let _ = conn.execute(
-                "UPDATE units SET title = ?1, summary = ?2, status = ?3, orga = CASE WHEN orga IS NULL THEN NULL ELSE ?4 END, exam_hint = ?5, exam = NULL WHERE id = ?6",
+                "UPDATE units SET title = ?1, summary = ?2, status = ?3, orga = CASE WHEN orga IS NULL THEN NULL ELSE ?4 END, exam_hint = ?5, exam = NULL, sheet = NULL WHERE id = ?6",
                 params![title, info.summary.trim(), if only_orga { "orga" } else { "ready" }, orga, info.klausur, unit_id],
             );
             // Nach dem Ersetzen wird neu analysiert: alte Begriffe raus, sonst doppeln sie sich.
@@ -765,6 +812,20 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
                 params![unit_id, course_id],
             );
             Ok(course_id)
+        }
+        Task::Sheet { unit_id, title, text, topics } => {
+            let points = match sheet_points(ai, &title, &text, &topics, false) {
+                Ok(p) => p,
+                Err(AiError::NotReady) => return Err(AiError::NotReady),
+                // Leer speichern (das Blatt nimmt die Zusammenfassung), sonst hinge der Worker an dieser Einheit
+                Err(AiError::Failed(e)) => {
+                    eprintln!("[import] Hilfsblatt Einheit {unit_id}: {e}");
+                    SheetPoints::default()
+                }
+            };
+            let conn = db.lock().unwrap();
+            let _ = conn.execute("UPDATE units SET sheet = ?1 WHERE id = ?2", params![serde_json::to_string(&points).unwrap(), unit_id]);
+            Ok(conn.query_row("SELECT course_id FROM units WHERE id = ?1", [unit_id], |r| r.get(0)).unwrap_or(0))
         }
         Task::Focus { unit_id, topics, info } => {
             let found = match match_topics(ai, &topics, &info) {
@@ -1312,6 +1373,32 @@ mod tests {
         let fs = [fig("a", &["Wurzel", "Blatt"]), fig("b", &["Wurzel", "Blatt", "Blüte"]), fig("b", &[]), fig("c", &["Blüte", "blatt", "Wurzel"]), fig("d", &[])];
         let refs: Vec<&FigureIn> = fs.iter().collect();
         assert_eq!(distinct_figures(&refs), vec![false, true, false, false, true]);
+    }
+
+    #[test]
+    fn sheet_keeps_only_grounded_points() {
+        let text = "Im Marktgleichgewicht sind angebotene und nachgefragte Menge gleich. Bei einem Preis darüber entsteht ein Angebotsüberschuss. \
+                    Ablauf: Preis steigt, Nachfrage sinkt, Lager wächst, Preis fällt wieder.";
+        let r = clean_sheet(
+            SheetPoints {
+                kern: "- Im Marktgleichgewicht sind angebotene und nachgefragte Menge gleich.".into(),
+                punkte: vec![
+                    "• Preis über dem Gleichgewicht: Angebotsüberschuss".into(),
+                    "Im Marktgleichgewicht sind angebotene und nachgefragte Menge gleich.".into(), // doppelt zum Kern
+                    "Die Spieltheorie erklärt Oligopole mit Auszahlungsmatrizen".into(),            // nicht im Material
+                    "In der Klausur: Angebotsüberschuss im Marktgleichgewicht".into(),             // Organisatorisches
+                ],
+                folge: vec!["Preis steigt".into(), "Nachfrage sinkt".into(), "Lager wächst".into(), "Preis fällt wieder".into()],
+            },
+            text,
+        );
+        assert_eq!(r.kern, "Im Marktgleichgewicht sind angebotene und nachgefragte Menge gleich.");
+        assert_eq!(r.punkte, vec!["Preis über dem Gleichgewicht: Angebotsüberschuss"]);
+        assert_eq!(r.folge.len(), 4);
+        // Ein Ablauf zählt nur ganz: zu kurz oder erfunden → leer
+        let short = clean_sheet(SheetPoints { folge: vec!["Preis steigt".into(), "Nachfrage sinkt".into()], ..Default::default() }, text);
+        let made_up = clean_sheet(SheetPoints { folge: vec!["Zinsen steigen".into(), "Kredite teurer".into(), "Investitionen fallen".into()], ..Default::default() }, text);
+        assert_eq!((short.folge.len(), made_up.folge.len()), (0, 0));
     }
 
     #[test]

@@ -7,12 +7,13 @@ import * as add from "./import.js";
 import * as profile from "./profile.js";
 import * as unit from "./unit.js";
 import * as battle from "./battle.js";
+import * as sheet from "./sheet.js";
 import { openLesson } from "./lesson.js";
 import * as auth from "./auth.js";
 import { appInfo, bootReport, fail } from "./report.js";
 import { syncReminder } from "./remind.js";
 
-const views = { learn: path, review, add, profile, unit, battle };
+const views = { learn: path, review, add, profile, unit, battle, sheet };
 const TABS = [
   ["learn", "path", "Lernen"],
   ["review", "cards", "Wiederholen"],
@@ -21,7 +22,7 @@ const TABS = [
   ["profile", "user-circle", "Profil"],
 ];
 // Fenster-/Tab-Titel pro Ansicht: Screenreader sagen ihn beim Wechsel an, offene Tabs bleiben unterscheidbar
-const TITLES = { ...Object.fromEntries(TABS.map(([name, , label]) => [name, label])), unit: "Lernkarte" };
+const TITLES = { ...Object.fromEntries(TABS.map(([name, , label]) => [name, label])), unit: "Lernkarte", sheet: "Hilfsblatt" };
 const setTitle = (what) => (document.title = `${what} · Lernpfad`);
 
 let main;
@@ -194,7 +195,7 @@ async function show(name, arg) {
   mounted = { name, arg, el };
   main.replaceChildren(el);
   setTitle(TITLES[name]);
-  const tab = name === "unit" ? "learn" : name;
+  const tab = name === "unit" || name === "sheet" ? "learn" : name;
   tabs.querySelectorAll(".tab").forEach((t) => (t.dataset.tab === tab ? t.setAttribute("aria-current", "page") : t.removeAttribute("aria-current")));
   if (!same) {
     scrollTo(0, 0);
