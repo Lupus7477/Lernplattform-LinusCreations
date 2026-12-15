@@ -3431,11 +3431,16 @@ textarea.input {
   position: fixed;
   inset: 0;
   z-index: var(--z-tour);
+  pointer-events: none; /* nur Fänger und Karte nehmen Tipps an: Beim Mitmachen bleibt das Loch frei */
 }
 .tour[hidden] {
   display: none;
 }
-/* fängt jeden Tipp ab: Die App darunter ist nur zu sehen, Tipp-Fragen prüft die Tour selbst */
+/* fängt Tipps ab: Die App darunter ist nur zu sehen. Beim Mitmachen hat er ein Loch ums Ziel (clip-path, tour.js) */
+.tour-catch,
+.tour-card {
+  pointer-events: auto;
+}
 .tour-catch {
   position: absolute;
   inset: 0;
@@ -3460,23 +3465,39 @@ textarea.input {
 .tour-ring.bare {
   --ring: transparent;
 }
-/* Tipp-Frage: die echte Oberfläche frei sichtbar, der Rahmen kommt erst mit der Antwort */
-.tour-ring.ask {
+/* Frei ausprobieren: die echte Oberfläche ohne Abdunkeln */
+.tour-ring.free {
   --ring: transparent;
   --dim: transparent;
 }
 .tour-ring.right {
   --ring: var(--right);
 }
-.tour-ring.hint {
-  --ring: var(--marker);
+/* Mitmachen: sanfter Puls ums Ziel, „hier tippen“ */
+.tour-ring.tap::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 3px solid var(--ring);
+  border-radius: inherit;
+  animation: tour-pulse 1.6s var(--ease-out) infinite;
+}
+@keyframes tour-pulse {
+  from {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.08);
+  }
 }
 .tour-tap {
   position: absolute;
   width: 40px;
   height: 40px;
   margin: -20px 0 0 -20px;
-  border: 3px solid var(--wrong);
+  border: 3px solid var(--marker);
   border-radius: 50%;
   pointer-events: none;
 }
@@ -3501,6 +3522,18 @@ textarea.input {
   bottom: auto;
   top: calc(12px + env(safe-area-inset-top));
 }
+/* Frei ausprobieren: Die Karte schrumpft zur Leiste, damit die App darunter Platz hat */
+.tour-card.mini {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-block: 10px;
+}
+.tour-card.mini :is(.tour-head, .tour-text) {
+  display: none;
+}
+.tour-card.mini .tour-actions {
+  margin-top: 0;
+}
 .tour-head {
   display: flex;
   align-items: center;
@@ -3524,18 +3557,6 @@ textarea.input {
 .tour-card h2:focus {
   outline: none;
 }
-.tour-result {
-  font-weight: 700;
-}
-.tour-result:empty {
-  display: none;
-}
-.tour-result.right {
-  color: var(--right-ink);
-}
-.tour-result.wrong {
-  color: var(--wrong-ink);
-}
 .tour-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3548,5 +3569,8 @@ textarea.input {
 @media (prefers-reduced-motion: reduce) {
   .tour-ring {
     transition: none;
+  }
+  .tour-ring.tap::after {
+    animation: none;
   }
 }

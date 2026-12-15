@@ -183,12 +183,12 @@ Unklar formuliert oder nicht prüfungsrelevant? In der Lektion über `⋯` oder 
 
 Beim ersten Start bietet die App eine Tour an. „Überspringen“ oder Schließen gilt als gesehen. Im Profil unter „Über Lernpfad“ startet sie jederzeit neu.
 
-- **Teil 1, Probier's aus:** eine kurze Lektion mit Fragen über die App, jeder Aufgabentyp einmal, mit Erklärung nach jeder Antwort.
-- **Teil 2, Rundgang:** Hervorhebungen in der echten Oberfläche, von Hochladen über Hilfsblatt und Wiederholen bis Profil (Battle nur mit Server-Konto). Manche Schritte sind Tipp-Fragen („Tippe darauf“).
+- **Mitmachen statt zuschauen:** Ein Rahmen zeigt in der echten Oberfläche, wo es weitergeht, und du tippst selbst. Nur dort reagiert die App wirklich: Einheit öffnen, Lernkarte, eine Frage aus- und wieder einblenden, eine eigene Aufgabe anlegen, eine Beispiel-Lektion, Hilfsblatt, Altklausur hochladen. Wer nicht tippen mag oder kann, nimmt „Für mich tippen“.
+- **Dazwischen kurz erklärt:** Prüfung, Wiederholen, Serie, Level und Erfolge, Fehler melden, Battle (nur mit Server-Konto).
 - **Beispieldaten:** Die Tour läuft im Demo-Modus (`?demo=<gesehen>`) mit dem Beispielkurs aus [web/dev/mock-tauri.js](web/dev/mock-tauri.js). Eigene Daten, Einstellungen und Erinnerungen bleiben unberührt.
 - **Pro Konto:** gespeichert als Tour-Version (`set_tour`, in `stats.tour`).
 
-Neue Funktion? In [web/js/tour.js](web/js/tour.js) einen Schritt mit `since: <nächste Version>` anhängen und in der Ansicht ein `data-tour`-Attribut als Ziel setzen, bei Bedarf Beispieldaten im Mock ergänzen. Wer die Tour schon kennt, bekommt beim nächsten Start „Neu in Lernpfad“ mit nur den neuen Schritten.
+Neue Funktion? In [web/js/tour.js](web/js/tour.js) einen Schritt mit `since: <nächste Version>` anhängen (mit `tap: true` zum Mitmachen) und in der Ansicht ein `data-tour`-Attribut als Ziel setzen, bei Bedarf Beispieldaten im Mock ergänzen. Wer die Tour schon kennt, bekommt beim nächsten Start „Neu in Lernpfad“ mit nur den neuen Schritten.
 
 ## Fehler melden
 
@@ -270,14 +270,15 @@ Tagesgrenzen (Streak, Tagesziel, Kalender) gelten in der Zeitzone des Containers
 
 ### Automatisch aktualisieren
 
-Jeder Push auf `main` startet [.github/workflows/deploy.yml](.github/workflows/deploy.yml). Zwei Jobs laufen parallel:
+Jeder Push auf `main` startet [.github/workflows/deploy.yml](.github/workflows/deploy.yml). Ausnahme: Pushes, die nur Doku (`*.md`), `design/` oder die Tauri-App (`src-tauri/`) ändern. Drei Jobs laufen parallel:
 
 - **test:** alle Tests von Kern und Server, im selben Rust-Image wie der Build
-- **image:** baut das Image
+- **web:** prüft jede JavaScript-Datei auf Syntaxfehler
+- **image:** baut das Image. Ändert sich nur `web/`, wird der Server nicht neu kompiliert.
 
-Erst wenn beide grün sind, schickt der dritte Job das Image per SSH an den Server. Dort lädt [deploy.sh](deploy.sh) es und startet den Container neu. Der Server kompiliert nichts, er braucht also keinen zusätzlichen RAM. Schlägt ein Test oder der Build fehl, läuft die alte Version weiter.
+Erst wenn alle grün sind, schickt der dritte Job das Image per SSH an den Server. Dort lädt [deploy.sh](deploy.sh) es und startet den Container neu. Der Server kompiliert nichts, er braucht also keinen zusätzlichen RAM. Schlägt ein Test oder der Build fehl, läuft die alte Version weiter.
 
-Das Rust-Image im [Dockerfile](Dockerfile) ist mit Version und Digest fest gepinnt. So bleibt die Schicht mit llama.cpp im Cache, und ein Push dauert nur wenige Minuten. Zum Aktualisieren ändert man Version und Digest im Dockerfile und im test-Job gemeinsam. Danach baut llama.cpp einmal neu (~5 min). Das passiert auch, wenn 7 Tage lang niemand pusht, denn so lange hält GitHub den Cache.
+Das Rust-Image im [Dockerfile](Dockerfile) ist mit Version und Digest fest gepinnt. So bleibt die Schicht mit llama.cpp im Cache, und ein Push dauert nur wenige Minuten. Zum Aktualisieren ändert man Version und Digest im Dockerfile und im test-Job gemeinsam. Danach baut llama.cpp einmal neu (~5 min). GitHub löscht Caches nach 7 Tagen ohne Zugriff. Damit das nach Pausen nicht passiert, baut der Workflow alle 5 Tage einmal ohne Ausrollen.
 
 Einmalig einrichten:
 

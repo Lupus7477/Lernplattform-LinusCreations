@@ -18,12 +18,19 @@ FROM chef AS plan
 COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
-FROM chef AS build
+FROM chef AS deps
 COPY --from=plan /src/recipe.json .
 # Das Gerüst von cargo-chef hat leere Quelldateien: jede Abhängigkeit wirkt „unused“. Die Warnungen sind dort sinnlos.
 RUN CARGO_BUILD_WARNINGS=allow cargo chef cook --release -p lernpfad-server --recipe-path recipe.json
-COPY . .
-# Die Tests laufen parallel im test-Job des Workflows; ausgerollt wird nur, wenn beide fertig und grün sind.
+
+# Eigene Stufe, damit der Cache-Warmhalter in deploy.yml nur sie neu baut und dabei deps aus dem Cache lädt
+FROM deps AS build
+# Nur was Rust braucht (src-tauri gehört zum Workspace): Änderungen an web/ oder Doku bauen den Server nicht neu
+COPY Cargo.toml Cargo.lock ./
+COPY core core
+COPY server server
+COPY src-tauri src-tauri
+# Die Tests laufen parallel im test-Job des Workflows; ausgerollt wird nur, wenn alle Jobs grün sind.
 RUN cargo build --release -p lernpfad-server
 
 FROM debian:trixie-slim

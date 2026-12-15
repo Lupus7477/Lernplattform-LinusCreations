@@ -37,7 +37,7 @@ export async function render(id) {
     u.exam.length ? h("p.exam", icon("target"), `Prüfungsrelevant: ${u.exam.join(", ")}`) : null,
     u.summary ? h("p", { style: { "font-size": "1.08rem" } }, u.summary) : null,
     u.orga ? orgaNote(u, course?.mine) : null,
-    h("a.btn.block", { href: `#/lesson/${u.id}` }, "Lektion starten"),
+    h("a.btn.block", { href: `#/lesson/${u.id}`, "data-tour": "unit-start" }, "Lektion starten"),
     h("a.btn.secondary.block", { href: `#/slides/${u.id}` }, icon("cards"), "Folien durchgehen"),
     terms,
     source,
@@ -168,7 +168,7 @@ export function openChat(unitId, title, seed) {
 /** Aufklappbare Liste aller Fragen der Einheit. Lädt erst beim ersten Öffnen. */
 function questionList(unitId, shared) {
   const list = h("div.q-list", { "aria-live": "polite" });
-  const box = h("details.card.q-box", h("summary", h("h2", "Fragen dieser Einheit"), icon("caret-down")), list);
+  const box = h("details.card.q-box", h("summary", { "data-tour": "questions" }, h("h2", "Fragen dieser Einheit"), icon("caret-down")), list);
   let loaded = false;
 
   async function draw() {
@@ -178,14 +178,14 @@ function questionList(unitId, shared) {
     } catch (e) {
       return list.replaceChildren(h("p.muted", message(e)));
     }
-    const add = h("button.btn.secondary", { type: "button", onclick: () => editQuestion({ unit_id: unitId, kind: null, shared, options: [], groups: [], spots: [] }, draw) }, icon("plus-circle"), "Aufgabe hinzufügen");
+    const add = h("button.btn.secondary", { type: "button", "data-tour": "q-add", onclick: () => editQuestion({ unit_id: unitId, kind: null, shared, options: [], groups: [], spots: [] }, draw) }, icon("plus-circle"), "Aufgabe hinzufügen");
     if (!qs.length) return list.replaceChildren(h("p.muted", "Noch keine Fragen. Sie entstehen, sobald du die erste Lektion startest."), add);
     const hidden = qs.filter((q) => q.hidden).length;
     list.replaceChildren(
       h("p.muted", hidden ? `${qs.length - hidden} aktiv, ${hidden} ausgeblendet.` : "Unklar oder nicht prüfungsrelevant? Bearbeite oder blende die Frage aus."),
       add,
-      ...qs.map((q) => {
-        const toggle = h("button.btn.ghost", { type: "button" }, icon(q.hidden ? "eye" : "eye-slash"), q.hidden ? "Einblenden" : "Ausblenden");
+      ...qs.map((q, i) => {
+        const toggle = h("button.btn.ghost", { type: "button", "data-tour": i ? null : "q-toggle" }, icon(q.hidden ? "eye" : "eye-slash"), q.hidden ? "Einblenden" : "Ausblenden");
         toggle.addEventListener("click", async () => {
           await call("hide_question", { questionId: q.id, hidden: !q.hidden }).catch(fail);
           draw();
@@ -273,6 +273,7 @@ export function editQuestion(q, onSaved) {
   const picker = isNew
     ? h(
         "div.field",
+        { "data-tour": "q-kinds" },
         h("label", { for: "q-kind" }, "Art der Aufgabe"),
         h("select.input", { id: "q-kind", onchange: (e) => setKind(e.target.value) }, NEW_KINDS.map((k) => h("option", { value: k }, KIND_LABEL[k]))),
       )

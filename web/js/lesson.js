@@ -38,7 +38,7 @@ export function openLesson({ unitId = null, wrongCourse = null, examCourse = nul
   const combo = h("span.combo.hide", { "aria-live": "polite" });
   const rival = h("span.chip.rival", { hidden: true, role: "img" });
   const closeBtn = h("button.icon-btn", { type: "button", "aria-label": "Lektion beenden" }, icon("x"));
-  const menuBtn = h("button.icon-btn", { type: "button", "aria-label": "Diese Frage merken, bearbeiten, ausblenden oder melden", hidden: true }, icon("dots-three"));
+  const menuBtn = h("button.icon-btn", { type: "button", "aria-label": "Diese Frage merken, bearbeiten, ausblenden oder melden", hidden: true, "data-tour": "q-menu" }, icon("dots-three"));
   const body = h("div.lesson-body", { tabindex: "-1" });
   const mainBtn = h("button.btn", { type: "button", disabled: true }, "Prüfen");
   const foot = h("div.lesson-foot", h("div.inner", mainBtn));

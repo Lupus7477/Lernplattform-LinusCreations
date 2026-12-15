@@ -131,7 +131,7 @@ function node(u, isNext, i) {
 function unitSheet(u) {
   const info =
     u.questions > 0
-      ? `${u.questions} Fragen${u.due ? `, ${u.due} davon fällig` : ""}. ${u.lessons ? `${u.lessons}× geübt.` : "Noch nicht geübt."}`
+      ? `${u.questions} ${u.questions === 1 ? "Frage" : "Fragen"}${u.due ? `, ${u.due} davon fällig` : ""}. ${u.lessons ? `${u.lessons}× geübt.` : "Noch nicht geübt."}`
       : u.q_state === 3
         ? "Die Fragen konnten nicht erstellt werden. Starte die Lektion, um es erneut zu versuchen."
         : "Die Fragen werden gerade erstellt. Das dauert meist unter einer Minute.";
@@ -141,7 +141,7 @@ function unitSheet(u) {
     foot: [
       h("a.btn.block", { href: `#/lesson/${u.id}`, onclick: () => s.close() }, u.lessons ? "Nochmal üben" : "Lektion starten"),
       h("a.btn.secondary.block", { href: `#/slides/${u.id}`, onclick: () => s.close() }, icon("cards"), "Folien durchgehen"),
-      h("a.btn.secondary.block", { href: `#/unit/${u.id}`, onclick: () => s.close() }, icon("book-open-text"), "Lernkarte ansehen"),
+      h("a.btn.secondary.block", { href: `#/unit/${u.id}`, onclick: () => s.close(), "data-tour": "card-link" }, icon("book-open-text"), "Lernkarte ansehen"),
     ],
   });
 }

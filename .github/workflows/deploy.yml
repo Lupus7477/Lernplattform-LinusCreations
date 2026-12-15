@@ -1,6 +1,6 @@
 # Jeder Push auf main: Image auf GitHub bauen und auf den eigenen Server spielen.
 # Der Server baut nichts selbst, er lädt nur das fertige Image (siehe deploy.sh).
-# Tests und Image laufen parallel; ausgerollt wird erst, wenn beide fertig und grün sind.
+# Tests, JS-Prüfung und Image laufen parallel; ausgerollt wird erst, wenn alle fertig und grün sind.
 # Secrets (Repo → Settings → Secrets and variables → Actions):
 #   DEPLOY_HOST         IP oder Name des Servers
 #   DEPLOY_KEY          privater SSH-Schlüssel, der auf dem Server nur deploy.sh starten darf
@@ -10,7 +10,12 @@ name: Deploy
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "design/**", "src-tauri/**"] # ändert nichts am Server-Image
   workflow_dispatch:
+  # GitHub löscht Caches nach 7 Tagen ohne Zugriff, dann baut llama.cpp neu (~9 statt ~3 min).
+  # Alle 5 Tage einmal bauen ohne Ausrollen hält ihn warm.
+  schedule:
+    - cron: "0 4 */5 * *"
 
 concurrency: deploy
 
@@ -34,6 +39,19 @@ jobs:
       - name: Tests
         run: cargo test -p lernpfad-core -p lernpfad-server
 
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Das Frontend hat keinen Build-Schritt: so stoppt wenigstens ein Syntaxfehler den Deploy.
+      # Als Modul über stdin: `node --check datei.js` meldet Fehler in Dateien mit import/export nicht (Exit 0).
+      - name: JavaScript prüfen
+        run: for f in web/js/*.js web/dev/*.js; do node --input-type=module --check < "$f" || { echo "::error file=$f::Syntaxfehler"; exit 1; }; done
+
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -50,6 +68,8 @@ jobs:
           outputs: type=docker,dest=/tmp/lernpfad.tar
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Warmhalten: nur den Server neu bauen, dafür muss llama.cpp (Stufe deps) aus dem Cache geladen werden
+          no-cache-filters: ${{ github.event_name == 'schedule' && 'build' || '' }}
 
       - name: Packen
         run: gzip -c /tmp/lernpfad.tar > /tmp/lernpfad.tar.gz
@@ -62,7 +82,8 @@ jobs:
           retention-days: 1
 
   deploy:
-    needs: [test, image]
+    needs: [test, web, image]
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

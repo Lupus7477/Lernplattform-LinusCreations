@@ -515,12 +515,6 @@ const handlers = {
     const pool = wrongCourse != null ? visible().filter((x) => x.wrong && inCourse(x)) : unitId == null ? visible().filter((x) => x.box > 0 && x.due_at <= now()) : visible().filter((x) => x.unit_id === unitId);
     if (wrongCourse != null) return { ready: true, failed: false, exercises: shuffle(pool).slice(0, 12).map(toExercise) };
     if (!pool.length && unitId != null) return { ready: false, failed: false, exercises: [] };
-    if (db.units.find((u) => u.id === unitId)?.tour) {
-      // App-Tour: feste Reihenfolge, zum Schluss Begriffe zuordnen
-      const t = db.terms.filter((x) => x.unit_id === unitId);
-      const match = { id: null, kind: "match", prompt: "Ordne die Begriffe zu", options: [], pairs: t.map((x) => [x.term, x.definition]), groups: [], spots: [], image: null };
-      return { ready: true, failed: false, exercises: [...pool.map(toExercise), ...(t.length >= 3 ? [match] : [])] };
-    }
     const ex = shuffle(pool).slice(0, 8).map(toExercise);
     const terms = shuffle(db.terms.filter((t) => (unitId == null ? pool.some((p) => p.unit_id === t.unit_id) : t.unit_id === unitId))).slice(0, 4);
     if (terms.length >= 3) ex.splice(Math.min(3, ex.length), 0, { id: null, kind: "match", prompt: "Ordne die Begriffe zu", options: [], pairs: terms.map((t) => [t.term, t.definition]), groups: [], spots: [], image: null });
@@ -591,7 +585,7 @@ const handlers = {
     );
     won.forEach((b) => (db.badges[badgeKey(b, course)] = now()));
     const fresh = won.map((b) => badgeOut(b, course));
-    const next = course == null ? null : db.units.find((u) => u.status === "ready" && !u.tour && u.id !== unitId && !db.lessons.some((l) => l.unit_id === u.id));
+    const next = db.units.find((u) => u.status === "ready" && u.id !== unitId && !db.lessons.some((l) => l.unit_id === u.id));
     const acc = Math.round((100 * correct) / Math.max(1, total));
     const level_up = s.level > was.level;
     const cheer = LONG
@@ -612,14 +606,6 @@ const handlers = {
   badges: ({ courseId = null } = {}) => BADGES.filter((b) => b.global || courseId != null).map((b) => badgeOut(b, courseId)),
   set_goal: ({ xp }) => (db.goal = xp),
   set_tour: ({ version }) => (db.tour = Math.max(db.tour ?? 0, version)),
-  // Nur die App-Tour: unsichtbare Einheit (kein Kurs, also nicht im Pfad, in Falsche oder Wiederholen) mit ihren Fragen
-  demo_tour: ({ questions, terms }) => {
-    const unit = { id: db.nextId++, course_id: null, document_id: null, idx: 99, page_from: 1, page_to: 1, title: "So funktioniert Lernpfad", summary: "", status: "ready", q_state: 2, tour: true };
-    db.units.push(unit);
-    for (const { figure, ...x } of questions) handlers.create_question({ unitId: unit.id, ...x, ...(figure === "chart" ? { figureId: 2, spots: CURVE_SPOTS } : {}) });
-    db.terms.push(...terms.map(([term, definition]) => ({ id: db.nextId++, unit_id: unit.id, term, definition })));
-    return unit.id;
-  },
   retry_questions: () => null,
   unit_questions: ({ unitId }) => db.questions.filter((x) => x.unit_id === unitId).map(full),
   question: ({ questionId }) => full(db.questions.find((x) => x.id === questionId)),
