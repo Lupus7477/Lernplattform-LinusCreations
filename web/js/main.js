@@ -1,5 +1,5 @@
 import { call, message, on } from "./api.js";
-import { applyTheme, h, icon } from "./ui.js";
+import { applyTheme, h, icon, pref } from "./ui.js";
 import { currentCourse, emit, loadCourses, loadStats, selectCourse, setAiProgress, state, subscribe } from "./state.js";
 import * as path from "./path.js";
 import * as review from "./review.js";
@@ -8,12 +8,14 @@ import * as profile from "./profile.js";
 import * as unit from "./unit.js";
 import * as battle from "./battle.js";
 import * as sheet from "./sheet.js";
+import * as slides from "./slides.js";
 import { openLesson } from "./lesson.js";
 import * as auth from "./auth.js";
 import { appInfo, bootReport, fail } from "./report.js";
 import { syncReminder } from "./remind.js";
+import { DEMO, offerTour, runTour } from "./tour.js";
 
-const views = { learn: path, review, add, profile, unit, battle, sheet };
+const views = { learn: path, review, add, profile, unit, battle, sheet, slides };
 const TABS = [
   ["learn", "path", "Lernen"],
   ["review", "cards", "Wiederholen"],
@@ -22,7 +24,7 @@ const TABS = [
   ["profile", "user-circle", "Profil"],
 ];
 // Fenster-/Tab-Titel pro Ansicht: Screenreader sagen ihn beim Wechsel an, offene Tabs bleiben unterscheidbar
-const TITLES = { ...Object.fromEntries(TABS.map(([name, , label]) => [name, label])), unit: "Lernkarte", sheet: "Hilfsblatt" };
+const TITLES = { ...Object.fromEntries(TABS.map(([name, , label]) => [name, label])), unit: "Lernkarte", sheet: "Hilfsblatt", slides: "Folien durchgehen" };
 const setTitle = (what) => (document.title = `${what} · Lernpfad`);
 
 let main;
@@ -42,7 +44,12 @@ async function boot() {
   const sprite = fetch("icons.svg").then((r) => r.text());
   // Beispieldaten nur bei der Entwicklung auf diesem Rechner: Ein echter Server mit 502/503 soll einen Fehler zeigen, keine Fake-Kurse
   const dev = ["localhost", "127.0.0.1"].includes(location.hostname);
-  if (!window.__TAURI__ && dev && !(await servedByLernpfad())) await import("../dev/mock-tauri.js");
+  if (DEMO != null) {
+    // App-Tour: Beispieldaten vor allem anderen (auch in der Tauri-App), Einstellungen nur im Speicher
+    window.__LERNPFAD_DEMO__ = (await import("../dev/mock-tauri.js")).backend;
+    pref.inMemory();
+    pref.set("course", "1"); // der Beispielkurs mit allem, was die Tour zeigt (echte Kurs-IDs gelten hier nicht)
+  } else if (!window.__TAURI__ && dev && !(await servedByLernpfad())) window.__TAURI__ = (await import("../dev/mock-tauri.js")).backend;
   document.body.insertAdjacentHTML("afterbegin", await sprite);
 
   try {
@@ -57,7 +64,7 @@ async function boot() {
 
   // Erst die Kurse, dann die Statistik: Level und Titel gelten für den gewählten Kurs
   [state.ai] = await Promise.all([call("ai_status"), loadCourses().then(loadStats), appInfo()]);
-  syncReminder(state.stats);
+  if (DEMO == null) syncReminder(state.stats); // Beispieldaten planen keine echten Erinnerungen
 
   topbar = h("header.topbar");
   main = h("main", { id: "main", tabindex: "-1" });
@@ -71,7 +78,7 @@ async function boot() {
   renderTopbar();
   subscribe((kind, payload) => {
     if (kind === "stats" || kind === "course-selected" || kind === "courses") renderTopbar();
-    if (kind === "stats") syncReminder(payload); // Tagesziel erreicht → heute keine Erinnerung mehr
+    if (kind === "stats" && DEMO == null) syncReminder(payload); // Tagesziel erreicht → heute keine Erinnerung mehr
   });
 
   on("ai-status", (s) => {
@@ -90,7 +97,9 @@ async function boot() {
   });
 
   addEventListener("hashchange", route);
-  route();
+  await route();
+  if (DEMO == null) offerTour();
+  else runTour();
 }
 
 /** App ist mit dem eigenen Server verbunden, der gerade nicht antwortet: lokal geht immer. */
@@ -136,10 +145,10 @@ function renderTopbar() {
   topbar.replaceChildren(
     courseEl,
     h("span.spacer"),
-    h("span.chip.streak" + (s.streak ? "" : ".off"), { role: "img", "aria-label": `Streak: ${s.streak} ${s.streak === 1 ? "Tag" : "Tage"}` }, icon("fire-fill"), h("span.num", String(s.streak))),
+    h("span.chip.streak" + (s.streak ? "" : ".off"), { role: "img", "data-tour": "streak", "aria-label": `Streak: ${s.streak} ${s.streak === 1 ? "Tag" : "Tage"}` }, icon("fire-fill"), h("span.num", String(s.streak))),
     h(
       "span.chip",
-      { role: "img", "aria-label": `Heute ${s.xp_today} von ${s.goal} XP`, title: `Tagesziel: heute ${s.xp_today} von ${s.goal} XP über alle Kurse, beginnt um 0 Uhr neu` },
+      { role: "img", "data-tour": "streak", "aria-label": `Heute ${s.xp_today} von ${s.goal} XP`, title: `Tagesziel: heute ${s.xp_today} von ${s.goal} XP über alle Kurse, beginnt um 0 Uhr neu` },
       h("span.ring", { style: { "--p": String(p) } }),
       h("span.num", `${s.xp_today}/${s.goal} XP`),
     ),
@@ -195,7 +204,7 @@ async function show(name, arg) {
   mounted = { name, arg, el };
   main.replaceChildren(el);
   setTitle(TITLES[name]);
-  const tab = name === "unit" || name === "sheet" ? "learn" : name;
+  const tab = ["unit", "sheet", "slides"].includes(name) ? "learn" : name;
   tabs.querySelectorAll(".tab").forEach((t) => (t.dataset.tab === tab ? t.setAttribute("aria-current", "page") : t.removeAttribute("aria-current")));
   if (!same) {
     scrollTo(0, 0);

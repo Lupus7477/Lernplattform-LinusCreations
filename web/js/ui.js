@@ -45,8 +45,12 @@ export function icon(name, cls = "") {
 export const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ---------- Gerätespeicher für Komfort-Einstellungen ----------
+let memory = null; // App-Tour: Einstellungen nur im Speicher, die echte App bleibt, wie sie war
 export const pref = {
+  /** Ab jetzt nichts mehr dauerhaft speichern (Demo der App-Tour). Lesen fällt auf die echten Werte zurück. */
+  inMemory: () => (memory = new Map()),
   get(key, fallback) {
+    if (memory?.has(key)) return memory.get(key);
     try {
       return localStorage.getItem(key) ?? fallback;
     } catch {
@@ -54,6 +58,7 @@ export const pref = {
     }
   },
   set(key, value) {
+    if (memory) return void memory.set(key, value);
     try {
       localStorage.setItem(key, value);
     } catch {
@@ -385,11 +390,11 @@ export function markdown(text) {
 
 // ---------- Modale Ebenen (Sheets, Lektion) ----------
 // Alles hinter der obersten Ebene ist inert: Tab, Klicks und Screenreader bleiben im Dialog.
-// Toasts bleiben bedienbar („Melden“), Scrims auch (Klick daneben schließt).
+// Toasts bleiben bedienbar („Melden“), Scrims auch (Klick daneben schließt), die App-Tour auch (sie öffnet selbst Sheets).
 const layers = [];
 function syncInert() {
   const top = layers.at(-1);
-  for (const el of document.body.children) el.inert = !!top && el !== top && !el.matches(".toasts, .scrim");
+  for (const el of document.body.children) el.inert = !!top && el !== top && !el.matches(".toasts, .scrim, .tour");
 }
 export function pushLayer(el) {
   layers.push(el);

@@ -33,7 +33,7 @@ async function content() {
   const pending = units.filter((u) => u.status === "pending").length;
   const open = units.filter((u) => u.status !== "orga" && u.lessons === 0).length;
 
-  const head = h("div.course-head", h("h1", course.name));
+  const head = h("div.course-head", { "data-tour": "course" }, h("h1", course.name));
   if (course.exam_date) {
     const days = daysUntil(course.exam_date);
     const perDay = days > 0 ? Math.ceil(open / days) : open;
@@ -46,10 +46,10 @@ async function content() {
   }
   // Prüfungstraining: Fragen aus prüfungsrelevanten Einheiten und gemerkte
   if (course.exam > 0) {
-    head.append(h("a.btn.secondary", { href: `#/lesson/exam-${course.id}` }, icon("target"), `Prüfungsthemen üben (${course.exam})`));
+    head.append(h("a.btn.secondary", { href: `#/lesson/exam-${course.id}`, "data-tour": "exam" }, icon("target"), `Prüfungsthemen üben (${course.exam})`));
   }
   // Hilfsblatt für die Prüfung: nur mit eingetragenen Schwerpunkten
-  if (course.exam_focus) head.append(h("a.btn.secondary", { href: `#/sheet/${course.id}` }, icon("file-pdf"), "Hilfsblatt zum Mitnehmen"));
+  if (course.exam_focus) head.append(h("a.btn.secondary", { href: `#/sheet/${course.id}`, "data-tour": "sheet-link" }, icon("file-pdf"), "Hilfsblatt zum Mitnehmen"));
 
   return [aiNotice(), head, pathOf(units, course)].filter(Boolean);
 }
@@ -114,7 +114,7 @@ function node(u, isNext, i) {
   const x = `${Math.round(Math.sin(i * 0.9) * 62)}px`;
   return h(
     "div.node-wrap",
-    { style: { "--x": x } },
+    { style: { "--x": x }, "data-tour": isNext ? "next-unit" : null },
     isNext ? h("span.node-start", { "aria-hidden": "true" }, "Start") : null,
     h(
       `button.node${kind ? "." + kind : ""}`,
@@ -140,6 +140,7 @@ function unitSheet(u) {
     body: [u.summary ? h("p", u.summary) : null, h("p.muted", info)],
     foot: [
       h("a.btn.block", { href: `#/lesson/${u.id}`, onclick: () => s.close() }, u.lessons ? "Nochmal üben" : "Lektion starten"),
+      h("a.btn.secondary.block", { href: `#/slides/${u.id}`, onclick: () => s.close() }, icon("cards"), "Folien durchgehen"),
       h("a.btn.secondary.block", { href: `#/unit/${u.id}`, onclick: () => s.close() }, icon("book-open-text"), "Lernkarte ansehen"),
     ],
   });

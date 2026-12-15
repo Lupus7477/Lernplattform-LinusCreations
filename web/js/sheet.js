@@ -99,7 +99,7 @@ export async function render(arg) {
   const struck = loadList(`sheet-struck:${courseId}`).filter((x) => typeof x?.key === "string" && typeof x.label === "string");
   let stopped = false;
 
-  const preview = h("div.sheet-pages", { role: "region", "aria-label": "Vorschau des Hilfsblatts" });
+  const preview = h("div.sheet-pages", { role: "region", "aria-label": "Vorschau des Hilfsblatts", "data-tour": "sheet" });
   // Vorschau auf Bildschirmbreite eingepasst, mit Knöpfen, zwei Fingern oder Strg+Mausrad größer (gedruckt immer in echter Größe)
   const zoomer = zoomable(preview, null, { fitWidth: true, maxH: 0.85, ratio: () => 210 / 297, resize: (px) => preview.style.setProperty("zoom", String(px / PAGE_W)) });
   zoomer.el.classList.add("sheet-zoom");

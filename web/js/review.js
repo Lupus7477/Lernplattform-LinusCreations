@@ -28,6 +28,7 @@ export async function render() {
   const dueCard = due
     ? h(
         "div.card",
+        { "data-tour": "due" },
         h("div.hero-stat", icon("cards", ""), h("div", h("b", String(due)), h("p.muted", due === 1 ? "Frage ist heute fällig" : "Fragen sind heute fällig"))),
         h("a.btn.block", { href: "#/lesson/review" }, "Wiederholung starten"),
       )
@@ -38,6 +39,7 @@ export async function render() {
   const wrong = courses.filter((c) => c.wrong > 0);
   const wrongCard = h(
     "div.card",
+    { "data-tour": "wrong" },
     h("h2", "Falsche wiederholen"),
     wrong.length
       ? wrong.map((c) =>
@@ -54,6 +56,7 @@ export async function render() {
   const exam = courses.filter((c) => c.exam > 0);
   const examCard = h(
     "div.card",
+    { "data-tour": "klausur" },
     h("h2", "Für die Klausur"),
     exam.length
       ? exam.map((c) =>

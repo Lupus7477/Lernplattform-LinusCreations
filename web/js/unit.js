@@ -38,6 +38,7 @@ export async function render(id) {
     u.summary ? h("p", { style: { "font-size": "1.08rem" } }, u.summary) : null,
     u.orga ? orgaNote(u, course?.mine) : null,
     h("a.btn.block", { href: `#/lesson/${u.id}` }, "Lektion starten"),
+    h("a.btn.secondary.block", { href: `#/slides/${u.id}` }, icon("cards"), "Folien durchgehen"),
     terms,
     source,
     questionList(u.id, !!state.courses?.find((c) => c.id === u.course_id)?.shared),
@@ -47,7 +48,7 @@ export async function render(id) {
 }
 
 /** KI noch nicht heruntergeladen (die App lädt sie erst auf Wunsch): wo das geht. */
-const aiMissing = () => (state.ai?.state === "missing" ? "Die KI ist auf diesem Gerät noch nicht heruntergeladen. Das geht im Profil unter „KI auf diesem Gerät“." : null);
+export const aiMissing = () => (state.ai?.state === "missing" ? "Die KI ist auf diesem Gerät noch nicht heruntergeladen. Das geht im Profil unter „KI auf diesem Gerät“." : null);
 
 /** Seiten mit Organisatorischem, die nicht abgefragt werden; der Besitzer kann sie zurückholen. */
 function orgaNote(u, mine) {

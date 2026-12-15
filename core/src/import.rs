@@ -342,13 +342,24 @@ fn exam_line(topics: &[String]) -> String {
     }
 }
 
-pub fn generate_questions(ai: &Ai, text: &str, level: i64, topics: &[String]) -> Result<Vec<Question>, AiError> {
+/// Zusatz für die Prompts: So fragen Übung und Altklausur zu dieser Einheit (höchstens 3 Aufgaben).
+fn examples_line(examples: &[String]) -> String {
+    if examples.is_empty() {
+        return String::new();
+    }
+    let list = examples.iter().take(3).map(|e| format!("- {}", e.chars().take(400).collect::<String>())).collect::<Vec<_>>().join("\n");
+    format!("\nSo fragen Übung und Klausur in diesem Fach:\n{list}\nStelle deine Aufgaben in derselben Art (Denkweise, Schwierigkeit), aber in den vorgegebenen Typen.")
+}
+
+/// `examples` = Aufgaben aus Übung und Altklausur zu dieser Einheit ([`examples_line`]).
+pub fn generate_questions(ai: &Ai, text: &str, level: i64, topics: &[String], examples: &[String]) -> Result<Vec<Question>, AiError> {
     static G: OnceLock<String> = OnceLock::new();
     let focus = focus(level);
     let exam = exam_line(topics);
+    let like = examples_line(examples);
     let user = format!(
         "Lernmaterial:\n<<<\n{text}\n>>>\n\n\
-         Erstelle 8 Übungsfragen zu diesem Material. Schwerpunkt: {focus}.{exam}\n\
+         Erstelle 8 Übungsfragen zu diesem Material. Schwerpunkt: {focus}.{exam}{like}\n\
          Verteilung: 4 Fragen vom Typ mc, 2 vom Typ true_false, 2 vom Typ fill_blank.\n\
          - mc: Frage mit genau 4 Antwortoptionen, genau eine ist richtig. answer = exakter Text der richtigen Option. Falsche Optionen klingen plausibel.\n\
          - true_false: eine Aussage, die stimmt oder nicht stimmt. options = [\"Richtig\", \"Falsch\"], answer = \"Richtig\" oder \"Falsch\".\n\
@@ -374,7 +385,7 @@ fn focus(level: i64) -> &'static str {
 }
 
 /// 1–2 Aufgaben, deren Art die KI nach dem Inhalt wählt. Eine Matrix nur, wenn ihre Felder im Material stehen.
-pub fn generate_tasks(ai: &Ai, text: &str, level: i64, topics: &[String]) -> Result<Vec<Question>, AiError> {
+pub fn generate_tasks(ai: &Ai, text: &str, level: i64, topics: &[String], examples: &[String]) -> Result<Vec<Question>, AiError> {
     static G: OnceLock<String> = OnceLock::new();
     let scenario = if level >= 2 {
         "\nBei sort: Wende die Kategorien auf ein neues, konkretes Beispiel an (etwa ein Café, ein Fahrradladen oder eine App). \
@@ -385,7 +396,7 @@ pub fn generate_tasks(ai: &Ai, text: &str, level: i64, topics: &[String]) -> Res
     };
     let user = format!(
         "Lernmaterial:\n<<<\n{text}\n>>>\n\n\
-         Erstelle 2 Übungsaufgaben verschiedener Art, die zur Struktur dieses Materials passen. Schwerpunkt: {}.{}\n\
+         Erstelle 2 Übungsaufgaben verschiedener Art, die zur Struktur dieses Materials passen. Schwerpunkt: {}.{}{}\n\
          Teilt das Material Dinge in feste Kategorien ein, ist eine davon sort. Beschreibt es einen Ablauf, ist eine davon order.\n\
          - sort: NUR wenn das Material selbst Dinge in feste Kategorien einteilt (z. B. SWOT-Analyse: Stärken, Schwächen, Chancen, Risiken). \
          groups = 2 bis 4 Kategorien, name genau wie im Material, items = je 1 bis 3 kurze Aussagen (höchstens 8 Wörter). \
@@ -396,7 +407,8 @@ pub fn generate_tasks(ai: &Ai, text: &str, level: i64, topics: &[String]) -> Res
          z. B. „Die [Nachfrage] sinkt, wenn der [Preis] steigt.“ options = 2 bis 3 ähnliche, aber falsche Begriffe. groups = [].{scenario}\n\
          why = ein kurzer Satz, worauf es ankommt. Nur fachlicher Inhalt, nichts Organisatorisches. Keine Verweise auf Seiten, Kapitel, Folien oder das Skript.",
         focus(level),
-        exam_line(topics)
+        exam_line(topics),
+        examples_line(examples)
     );
     let raw = ai.generate_background(
         Gen { messages: vec![Msg { role: "system", content: SYSTEM.into() }, Msg { role: "user", content: user }], grammar: Some(grammar(&G, TASK_SCHEMA)), max_tokens: 900, temperature: 0.4 },
@@ -927,6 +939,279 @@ fn collapse_blanks(p: &str) -> Option<String> {
     (!after.contains("__")).then(|| format!("{before}___{after}"))
 }
 
+// ---------- Folien durchgehen ----------
+
+/// Notiz zu einer Folie: worum es geht und was daran wichtig ist.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Note {
+    pub about: String,
+    pub key: String,
+}
+
+/// Folien je KI-Aufruf: hält Eingabe und Antwort sicher unter dem Kontext von 4096 Tokens.
+const NOTES_PER_CALL: usize = 12;
+
+/// Notizen je Folie des Lerntexts, in der Reihenfolge von [`pages_of`]. Die KI schreibt, der Code prüft ([`check_note`]):
+/// eine verworfene Notiz ist `None`, die Folie steht dann ohne Notiz da. `now` = aus der Oberfläche, mit Vortritt.
+pub fn slide_notes(ai: &Ai, text: &str, now: bool) -> Result<Vec<Option<Note>>, AiError> {
+    #[derive(Deserialize)]
+    struct F {
+        about: String,
+        key: String,
+    }
+    #[derive(Deserialize)]
+    struct R {
+        folien: Vec<F>,
+    }
+    let pages = pages_of(text);
+    let mut out = Vec::with_capacity(pages.len());
+    for chunk in pages.chunks(NOTES_PER_CALL) {
+        let n = chunk.len();
+        let material = chunk.iter().enumerate().map(|(i, p)| format!("### {}\n{p}", i + 1)).collect::<Vec<_>>().join("\n\n");
+        let item = |i: usize| {
+            json!({"type": "object", "required": ["seite", "about", "key"],
+                "properties": {"seite": {"const": i}, "about": {"type": "string", "maxLength": 80}, "key": {"type": "string", "maxLength": 160}}})
+        };
+        let schema = json!({"type": "object", "required": ["folien"],
+            "properties": {"folien": {"type": "array", "prefixItems": (1..=n).map(item).collect::<Vec<_>>(), "minItems": n, "maxItems": n}}});
+        let user = format!(
+            "Lernmaterial (nummerierte Folien):\n<<<\n{material}\n>>>\n\n\
+             Schreibe zu JEDER Folie eine kurze Notiz für jemanden, der die Folien zum ersten Mal durchgeht:\n\
+             - about: worum es auf der Folie geht, höchstens 8 Wörter.\n\
+             - key: das Wichtigste der Folie in einem Satz, mit den Worten der Folie. Keine Beispiele, nichts Organisatorisches."
+        );
+        let r: R = ask_json_by(ai, user, &schema, 40 + 70 * n, now)?;
+        out.extend(chunk.iter().enumerate().map(|(i, page)| r.folien.get(i).and_then(|f| check_note(&f.about, &f.key, page))));
+    }
+    Ok(out)
+}
+
+/// Notiz behalten? `key` muss von der Folie stammen ([`hint_grounded`]), beide ohne Beispiele und Meta-Sätze ([`polish`]).
+fn check_note(about: &str, key: &str, page: &str) -> Option<Note> {
+    // „Es geht um: …“ schreibt die Oberfläche selbst davor
+    let about = about.trim();
+    let lead = ["es geht um", "worum es geht"].iter().find(|p| about.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
+    let about = lead.map_or(about, |p| about[p.len()..].trim_start_matches([':', ' ']));
+    let about = polish(about).filter(|a| a.split_whitespace().count() <= 10)?;
+    let key = polish(key).filter(|k| hint_grounded(k, page))?;
+    Some(Note { about, key })
+}
+
+// ---------- Übungen, Altklausuren und Fragen aus den Folien ----------
+
+/// Aufgabe aus einer Übung (`uebung`), Altklausur (`klausur`) oder direkt aus den Folien (`folie`), Tabelle `exercises`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Exercise {
+    pub id: i64,
+    pub origin: String,
+    pub text: String,
+    pub solution: String,
+}
+
+/// Gelesene Aufgabe: Aufgabenstellung, Musterlösung (nur wenn sie im Dokument steht), Fachthema in 2–5 Wörtern.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Found {
+    pub aufgabe: String,
+    #[serde(default)]
+    pub loesung: String,
+    #[serde(default)]
+    pub thema: String,
+}
+
+/// Speichert eine Übung oder Altklausur: keine Einheiten, nur der bereinigte Text, bis die KI ihre Aufgaben gelesen hat.
+/// false = kein Text (eingescannt?).
+pub fn store_exercise_doc(db: &Db, course_id: i64, name: &str, kind: &str, pages: &[String]) -> rusqlite::Result<bool> {
+    let text = pages.iter().map(|p| clean(p)).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(PAGE_BREAK);
+    if text.is_empty() {
+        return Ok(false);
+    }
+    db.lock().unwrap().execute(
+        "INSERT INTO documents(course_id, name, pages, created_at, kind, text) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        params![course_id, name, pages.len() as i64, db::now(), kind, text],
+    )?;
+    Ok(true)
+}
+
+/// Aufgaben einer Übung oder Altklausur, Stück für Stück gelesen. Ein Stück, das die KI nicht lesen kann, fällt weg.
+pub fn extract_exercises(ai: &Ai, text: &str) -> Result<Vec<Found>, AiError> {
+    #[derive(Deserialize)]
+    struct R {
+        aufgaben: Vec<Found>,
+    }
+    let schema = json!({"type": "object", "required": ["aufgaben"], "properties": {"aufgaben": {"type": "array", "maxItems": 8, "items": {
+        "type": "object", "required": ["aufgabe", "loesung", "thema"],
+        "properties": {"aufgabe": {"type": "string", "maxLength": 300}, "loesung": {"type": "string", "maxLength": 300}, "thema": {"type": "string", "maxLength": 60}}}}}});
+    let pages: Vec<String> = text.split(PAGE_BREAK).map(String::from).collect();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    // Kleinere Stücke als beim Skript: Aufgabe und Lösung kommen fast wörtlich zurück, die Antwort ist entsprechend lang.
+    for s in sections(&pages, 3000) {
+        let user = format!(
+            "Übungsblatt oder Klausur:\n<<<\n{}\n>>>\n\n\
+             Schreibe jede fachliche Aufgabe heraus, jede Teilaufgabe (a, b, c …) einzeln:\n\
+             - aufgabe: die Aufgabenstellung mit den Worten des Dokuments, samt nötigem Kontext aus dem Aufgabenkopf. Ohne Punkte, Nummern und Bearbeitungshinweise.\n\
+             - loesung: die Musterlösung, wenn sie im Dokument steht, sonst \"\".\n\
+             - thema: das Fachthema der Aufgabe in 2 bis 5 Wörtern.\n\
+             Nichts Organisatorisches (Name, Matrikelnummer, Hilfsmittel, Bearbeitungszeit, Punkte).",
+            s.text
+        );
+        match ask_json::<R>(ai, user, &schema, 1800) {
+            Ok(r) => out.extend(ground_found(r.aufgaben, &s.text).into_iter().filter(|f| seen.insert(normalize(&f.aufgabe)))),
+            Err(AiError::NotReady) => return Err(AiError::NotReady),
+            Err(AiError::Failed(e)) => eprintln!("[import] Aufgaben lesen, Seiten {}-{}: {e}", s.from, s.to),
+        }
+    }
+    Ok(out)
+}
+
+/// Nur was im Dokument steht: Aufgabe (mindestens 3 Wörter), Lösung und Thema müssen aus dem Text stammen ([`hint_grounded`]).
+/// Eine erfundene Lösung oder ein erfundenes Thema wird leer, eine erfundene Aufgabe fällt weg.
+fn ground_found(found: Vec<Found>, text: &str) -> Vec<Found> {
+    let keep = |s: &str| if hint_grounded(s, text) { s.trim().to_string() } else { String::new() };
+    found
+        .into_iter()
+        .filter(|f| f.aufgabe.split_whitespace().count() >= 3 && hint_grounded(&f.aufgabe, text))
+        .map(|f| Found { aufgabe: f.aufgabe.trim().to_string(), loesung: keep(&f.loesung), thema: keep(&f.thema) })
+        .collect()
+}
+
+/// Fragen und Arbeitsaufträge, die direkt im Lerntext stehen („Was versteht man unter …?“, „Kontrollfrage: …“). Nur Code.
+// shortcut: Zeilen-Faustregel (Fragezeichen am Ende oder Arbeitsauftrag am Anfang); über Zeilen umbrochene Fragen fehlen. Satzweise suchen, falls zu viele fehlen.
+pub fn slide_questions(text: &str) -> Vec<String> {
+    const STARTS: [&str; 14] = [
+        "aufgabe", "übung", "kontrollfrage", "frage:", "nennen sie", "erläutern sie", "beschreiben sie", "erklären sie", "berechnen sie", "vergleichen sie",
+        "definieren sie", "skizzieren sie", "begründen sie", "diskutieren sie",
+    ];
+    let mut seen = HashSet::new();
+    text.lines()
+        .filter_map(|l| {
+            let t = strip_number(l);
+            let low = t.to_lowercase();
+            // „Aufgabe 2:“ ja, „Aufgaben des Marketings“ nicht
+            let task = STARTS.iter().any(|s| low.strip_prefix(s).is_some_and(|rest| !rest.starts_with(char::is_alphabetic)));
+            let ok = (t.ends_with('?') || task) && t.split_whitespace().count() >= 3 && t.chars().count() <= 300;
+            (ok && seen.insert(normalize(&t))).then_some(t)
+        })
+        .take(10)
+        .collect()
+}
+
+/// Folienfragen einer Einheit auf den neuen Lerntext bringen: gleiche bleiben samt ihrer Frage, weggefallene gehen.
+fn refresh_slide_questions(conn: &Connection, course_id: i64, unit_id: i64, text: &str) -> rusqlite::Result<()> {
+    let found = slide_questions(text);
+    let now: HashSet<String> = found.iter().map(|q| normalize(q)).collect();
+    let old: Vec<(i64, String)> = {
+        let mut st = conn.prepare("SELECT id, text FROM exercises WHERE unit_id = ?1 AND origin = 'folie'")?;
+        let rows = st.query_map([unit_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut have = HashSet::new();
+    for (id, t) in old {
+        if now.contains(&normalize(&t)) {
+            have.insert(normalize(&t));
+        } else {
+            conn.execute("DELETE FROM exercises WHERE id = ?1", [id])?;
+        }
+    }
+    for q in found.iter().filter(|q| have.insert(normalize(q))) {
+        conn.execute("INSERT INTO exercises(course_id, unit_id, origin, text) VALUES(?1, ?2, 'folie', ?3)", params![course_id, unit_id, q])?;
+    }
+    Ok(())
+}
+
+/// Wörter aus Arbeitsaufträgen: sagen nichts über das Thema einer Aufgabe.
+// shortcut: feste Liste; erweitern, wenn Aufgaben wegen solcher Wörter keinen Stoff finden.
+const TASK_WORDS: &str = "erläutern beschreiben nennen erklären berechnen vergleichen definieren skizzieren begründen diskutieren beurteilen bewerten \
+    geben zeigen stellen welche welcher welches warum wieso weshalb punkte aufgabe teilaufgabe folgende folgenden folgendes jeweils anhand \
+    kurz knapp eines einer einem beispiel beispiele beispiels versteht unter dabei diese dieser dieses";
+
+/// Ordnet Aufgaben aus Übung und Altklausur ohne Einheit der Einheit zu, deren Lerntext ihre Fachwörter enthält ([`best_unit`]).
+/// Folienfragen ohne Einheit (Einheit gelöscht) fallen weg. Gibt die Zahl der neu zugeordneten zurück.
+pub fn match_exercises(conn: &Connection, course_id: i64) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM exercises WHERE course_id = ?1 AND origin = 'folie' AND unit_id IS NULL", [course_id])?;
+    let open: Vec<(i64, String)> = {
+        let mut st = conn.prepare("SELECT id, text FROM exercises WHERE course_id = ?1 AND unit_id IS NULL")?;
+        let rows = st.query_map([course_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    if open.is_empty() {
+        return Ok(0);
+    }
+    let units: Vec<(i64, HashSet<String>)> = {
+        let mut st = conn.prepare("SELECT id, source_text, orga FROM units WHERE course_id = ?1 AND status != 'orga' ORDER BY idx")?;
+        let rows = st.query_map([course_id], |r| {
+            let (source, orga): (String, Option<String>) = (r.get(1)?, r.get(2)?);
+            Ok((r.get(0)?, stems(&learn_text(&source, orga.as_deref()))))
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut n = 0;
+    for (id, text) in open {
+        if let Some(unit) = best_unit(&text, &units) {
+            n += conn.execute("UPDATE exercises SET unit_id = ?1, tried = 0 WHERE id = ?2", params![unit, id])?;
+        }
+    }
+    Ok(n)
+}
+
+/// Einheit mit den meisten Fachwörtern der Aufgabe. Gewicht je Wortstamm = IDF über die Einheiten (seltene zählen mehr);
+/// Stämme, die nirgends vorkommen, wiegen am meisten. Die beste Einheit muss mindestens die Hälfte des Gewichts abdecken.
+// shortcut: Stamm-Überlapp statt Semantik; KI-Auswahl unter den besten 3, falls zu oft daneben.
+fn best_unit(task: &str, units: &[(i64, HashSet<String>)]) -> Option<i64> {
+    let stop = stems(TASK_WORDS);
+    let words: Vec<String> = stems(task).into_iter().filter(|w| !stop.contains(w)).collect();
+    let n = units.len() as f64;
+    let weight = |w: &String| (1.0 + n / units.iter().filter(|(_, s)| s.contains(w)).count().max(1) as f64).ln();
+    let total: f64 = words.iter().map(weight).sum();
+    let (id, best) = units
+        .iter()
+        .map(|(id, s)| (*id, words.iter().filter(|w| s.contains(*w)).map(weight).sum::<f64>()))
+        .fold(None, |acc: Option<(i64, f64)>, x| if acc.is_some_and(|a| a.1 >= x.1) { acc } else { Some(x) })?;
+    (total > 0.0 && best * 2.0 >= total).then_some(id)
+}
+
+/// Macht aus einer Aufgabe eine Frage ohne Freitext. Die KI wählt die Art, „keine“, wenn das Material die Antwort nicht hergibt.
+/// Danach prüft der Code ([`fix`], Felder im Material) und die KI löst blind nach ([`recheck`]). None = nicht übernommen.
+pub fn adopt(ai: &Ai, text: &str, ex: &Exercise) -> Result<Option<Question>, AiError> {
+    let from = match ex.origin.as_str() {
+        "klausur" => "einer Altklausur",
+        "uebung" => "einem Übungsblatt",
+        _ => "dem Lernmaterial",
+    };
+    let material = if ex.solution.is_empty() { text.to_string() } else { format!("{text}\n\nMusterlösung zur Aufgabe: {}", ex.solution) };
+    let schema = json!({"type": "object", "required": ["kind", "prompt", "options", "answer", "groups", "why"], "properties": {
+        "kind": {"enum": ["mc", "true_false", "fill_blank", "cloze", "order", "sort", "keine"]},
+        "prompt": {"type": "string", "maxLength": 400},
+        "options": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 120}},
+        "answer": {"type": "string", "maxLength": 120},
+        "groups": {"type": "array", "maxItems": 4, "items": {"type": "object", "required": ["name", "items"],
+            "properties": {"name": {"type": "string"}, "items": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string"}}}}},
+        "why": {"type": "string", "maxLength": 200}}});
+    let user = format!(
+        "Lernmaterial:\n<<<\n{material}\n>>>\n\n\
+         Aufgabe aus {from}: {}\n\n\
+         Mach daraus eine Übungsaufgabe, die man ohne Freitext löst. Bleib nah an der Fragestellung. Die richtige Antwort muss im Lernmaterial stehen.\n\
+         kind ist die passende Art:\n\
+         - mc: Frage mit genau 4 Optionen, genau eine ist richtig. answer = exakter Text der richtigen Option.\n\
+         - true_false: eine Aussage. options = [\"Richtig\", \"Falsch\"], answer = \"Richtig\" oder \"Falsch\".\n\
+         - fill_blank: ein Satz mit genau einer Lücke ___. answer = das fehlende Wort, options = answer plus 3 ähnliche falsche Wörter.\n\
+         - cloze: 1 bis 3 Sätze, in denen 2 bis 4 Fachbegriffe in eckigen Klammern stehen. options = 2 bis 3 ähnliche, falsche Begriffe.\n\
+         - order: options = 3 bis 6 Schritte in der richtigen Reihenfolge, ohne Nummern.\n\
+         - sort: groups = 2 bis 4 Kategorien, name genau wie im Material, je 1 bis 3 kurze Aussagen. options = 0 bis 2 Aussagen, die nirgends hingehören.\n\
+         - keine: wenn das Lernmaterial die Antwort nicht hergibt.\n\
+         Leere Felder, die die Art nicht braucht. why = ein kurzer Satz, worauf es ankommt. Keine Verweise auf Seiten, Folien, Klausur oder Skript.",
+        ex.text
+    );
+    let q: Question = ask_json(ai, user, &schema, 700)?;
+    if q.kind == "keine" {
+        return Ok(None);
+    }
+    match fix(q, true) {
+        Some(q) if q.kind != "sort" || grounded(&q, &material) => recheck(ai, &material, q),
+        _ => Ok(None),
+    }
+}
+
 // ---------- Hintergrund-Worker ----------
 
 /// Arbeitet Analysen und Fragen nacheinander ab. `notify(course_id)` nach jeder fertigen Aufgabe.
@@ -945,6 +1230,9 @@ pub fn spawn_worker(db: Db, ai: Arc<Ai>, wake: Receiver<()>, notify: impl Fn(i64
             Task::Recheck { unit_id, .. } => format!("Prüfung Einheit {unit_id}"),
             Task::Motivation { course_id, part } => format!("Motivation Kurs {course_id} „{part}“"),
             Task::Sheet { unit_id, .. } => format!("Hilfsblatt Einheit {unit_id}"),
+            Task::Extract { document_id, .. } => format!("Aufgaben lesen Dokument {document_id}"),
+            Task::Adopt { exercise, unit_id, .. } => format!("Aufgabe {} übernehmen in Einheit {unit_id}", exercise.id),
+            Task::Slides { unit_id, .. } => format!("Folien-Notizen Einheit {unit_id}"),
         };
         match run_task(&db, &ai, task, &notify) {
             Ok(course_id) => {
@@ -991,9 +1279,14 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
             let title = if earlier > 0 { format!("{base} (Teil {})", earlier + 1) } else { base };
             // Neu analysiert = neuer Text: Prüfungsthemen und Hilfsblatt neu (exam, sheet NULL). orga NULL (Nutzer will alles) bleibt NULL.
             let _ = conn.execute(
-                "UPDATE units SET title = ?1, summary = ?2, status = ?3, orga = CASE WHEN orga IS NULL THEN NULL ELSE ?4 END, exam_hint = ?5, exam = NULL, sheet = NULL WHERE id = ?6",
+                "UPDATE units SET title = ?1, summary = ?2, status = ?3, orga = CASE WHEN orga IS NULL THEN NULL ELSE ?4 END, exam_hint = ?5, exam = NULL, sheet = NULL, slides = NULL WHERE id = ?6",
                 params![title, info.summary.trim(), if only_orga { "orga" } else { "ready" }, orga, info.klausur, unit_id],
             );
+            // Fragen, die direkt im Lerntext stehen, werden wie Übungsaufgaben übernommen (Task::Adopt)
+            let learn = if only_orga { String::new() } else if filter { learn_text(&text, Some(&orga)) } else { text.clone() };
+            if let Err(e) = refresh_slide_questions(&conn, course_id, unit_id, &learn) {
+                eprintln!("[import] Folienfragen Einheit {unit_id}: {e}");
+            }
             // Nach dem Ersetzen wird neu analysiert: alte Begriffe raus, sonst doppeln sie sich. Eigene Hilfsblatt-Fassungen passen auch nicht mehr.
             let _ = conn.execute("DELETE FROM terms WHERE unit_id = ?1", [unit_id]);
             let _ = conn.execute("DELETE FROM sheet_mine WHERE unit_id = ?1", [unit_id]);
@@ -1027,6 +1320,56 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
             let _ = conn.execute("UPDATE units SET sheet = ?1 WHERE id = ?2", params![serde_json::to_string(&points).unwrap(), unit_id]);
             Ok(conn.query_row("SELECT course_id FROM units WHERE id = ?1", [unit_id], |r| r.get(0)).unwrap_or(0))
         }
+        Task::Slides { unit_id, text } => {
+            let notes = match slide_notes(ai, &text, false) {
+                Ok(n) => n,
+                Err(AiError::NotReady) => return Err(AiError::NotReady),
+                // Leer speichern, sonst hinge der Worker an dieser Einheit; beim Öffnen versucht es die Oberfläche noch einmal
+                Err(AiError::Failed(e)) => {
+                    eprintln!("[import] Folien-Notizen Einheit {unit_id}: {e}");
+                    vec![]
+                }
+            };
+            let conn = db.lock().unwrap();
+            let _ = conn.execute("UPDATE units SET slides = ?1 WHERE id = ?2", params![serde_json::to_string(&notes).unwrap(), unit_id]);
+            Ok(conn.query_row("SELECT course_id FROM units WHERE id = ?1", [unit_id], |r| r.get(0)).unwrap_or(0))
+        }
+        Task::Extract { document_id, course_id, origin, text } => {
+            let found = extract_exercises(ai, &text)?;
+            let conn = db.lock().unwrap();
+            for f in &found {
+                let _ = conn.execute(
+                    "INSERT INTO exercises(course_id, document_id, origin, text, solution, topic) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![course_id, document_id, origin, f.aufgabe, f.loesung, f.thema],
+                );
+            }
+            let _ = conn.execute("UPDATE documents SET text = NULL WHERE id = ?1", [document_id]);
+            let matched = match_exercises(&conn, course_id).unwrap_or(0);
+            eprintln!("[import] Dokument {document_id}: {} Aufgaben gelesen, {matched} zugeordnet", found.len());
+            Ok(course_id)
+        }
+        Task::Adopt { exercise, unit_id, text } => {
+            let q = match adopt(ai, &text, &exercise) {
+                Ok(q) => q,
+                Err(AiError::NotReady) => return Err(AiError::NotReady),
+                Err(AiError::Failed(e)) => {
+                    eprintln!("[import] Aufgabe {} übernehmen: {e}", exercise.id);
+                    None
+                }
+            };
+            let conn = db.lock().unwrap();
+            let _ = conn.execute("UPDATE exercises SET tried = 1 WHERE id = ?1", [exercise.id]);
+            match q {
+                Some(q) if !prompts(&conn, unit_id).contains(&normalize(&q.prompt)) => {
+                    let level: i64 = conn.query_row("SELECT MAX(q_level, 1) FROM units WHERE id = ?1", [unit_id], |r| r.get(0)).unwrap_or(1);
+                    if let Ok(id) = insert_question(&conn, unit_id, &q, level, None) {
+                        let _ = conn.execute("UPDATE questions SET exercise_id = ?1 WHERE id = ?2", params![exercise.id, id]);
+                    }
+                }
+                _ => eprintln!("[import] Aufgabe {} nicht übernommen: {}", exercise.id, exercise.text),
+            }
+            Ok(conn.query_row("SELECT course_id FROM units WHERE id = ?1", [unit_id], |r| r.get(0)).unwrap_or(0))
+        }
         Task::Focus { unit_id, topics, info } => {
             let found = match match_topics(ai, &topics, &info) {
                 Ok(t) => t,
@@ -1046,10 +1389,10 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
             }
             Ok(course_id)
         }
-        Task::Questions { unit_id, level, text, topics } => {
+        Task::Questions { unit_id, level, text, topics, examples } => {
             // Selbstprüfung auch für MC, Richtig/Falsch und Lücke (ohne Datenbank-Sperre): Die KI löst jede Frage blind am Text,
             // weicht sie ab, fliegt die Frage. Scheitert die Prüfung selbst, bleibt die Frage (wie beim Ersetzen eines PDFs).
-            let result = generate_questions(ai, &text, level, &topics).and_then(|qs| {
+            let result = generate_questions(ai, &text, level, &topics, &examples).and_then(|qs| {
                 let mut kept = Vec::new();
                 for q in qs {
                     match recheck(ai, &text, q.clone()) {
@@ -1089,7 +1432,7 @@ fn run_task(db: &Db, ai: &Ai, task: Task, notify: &dyn Fn(i64)) -> Result<i64, A
             // Die Lektion kann schon starten; Strukturaufgaben kommen ohne Datenbank-Sperre hinterher.
             notify(course_id);
             let mut tasks = Vec::new();
-            match generate_tasks(ai, &text, level, &topics) {
+            match generate_tasks(ai, &text, level, &topics, &examples) {
                 Ok(ts) => {
                     for t in ts {
                         let prompt = t.prompt.clone();
@@ -1465,7 +1808,7 @@ mod tests {
         }
 
         let t = std::time::Instant::now();
-        let qs = generate_questions(&ai, &secs[0].text, 1, &["Preisbildung im Monopol".to_string()]).expect("Fragen");
+        let qs = generate_questions(&ai, &secs[0].text, 1, &["Preisbildung im Monopol".to_string()], &[]).expect("Fragen");
         println!("\nFragen in {:.1} s ({} gültig)", t.elapsed().as_secs_f32(), qs.len());
         for q in &qs {
             println!("  [{}] {}\n      {:?} -> {}\n      warum: {}", q.kind, q.prompt, q.options, q.answer, q.why);
@@ -1481,7 +1824,7 @@ mod tests {
         // Strukturaufgaben mit Selbstprüfung: SWOT-Text soll eine Matrix ergeben, Marktformen keine erfundene.
         for (name, text, level) in [("swot", include_str!("../testdata/swot.txt"), 1), ("swot", include_str!("../testdata/swot.txt"), 2), ("marktformen", text, 1)] {
             let t = std::time::Instant::now();
-            let tasks = generate_tasks(&ai, text, level, &[]).expect("Strukturaufgaben");
+            let tasks = generate_tasks(&ai, text, level, &[], &[]).expect("Strukturaufgaben");
             println!("\nStrukturaufgaben {name} Stufe {level} in {:.1} s", t.elapsed().as_secs_f32());
             for task in tasks {
                 println!("  [{}] {}\n      {}\n      Ablenker: {:?}", task.kind, task.prompt, task.answer, task.options);
@@ -1699,5 +2042,51 @@ mod tests {
         assert_eq!(out[1].options, vec!["Richtig", "Falsch"]);
         assert_eq!(out[2].prompt, "Ein ___ speichert Daten.");
         assert!(out[2].options.contains(&"Speicher".to_string()));
+    }
+
+    #[test]
+    fn finds_questions_on_slides() {
+        let text = "Marktformen\nWas versteht man unter einem Polypol?\n2. Nennen Sie drei Marktformen\nAufgaben des Marketings\nNoch Fragen?\n\
+                    Kontrollfrage: Wer setzt im Monopol den Preis\nIm Polypol gibt es viele Anbieter.\nWas versteht man unter einem Polypol?";
+        assert_eq!(
+            slide_questions(text),
+            ["Was versteht man unter einem Polypol?", "Nennen Sie drei Marktformen", "Kontrollfrage: Wer setzt im Monopol den Preis"]
+        );
+    }
+
+    #[test]
+    fn notes_must_come_from_the_slide() {
+        let page = "Das Polypol\nIm Polypol gibt es viele kleine Anbieter und viele Nachfrager. Kein Anbieter kann den Preis beeinflussen.";
+        let n = check_note("Es geht um: Das Polypol", "Im Polypol kann kein Anbieter den Preis beeinflussen.", page).unwrap();
+        assert_eq!(n, Note { about: "Das Polypol".into(), key: "Im Polypol kann kein Anbieter den Preis beeinflussen.".into() });
+        // erfunden: die Wörter stehen nicht auf der Folie
+        assert_eq!(check_note("Das Polypol", "Monopolisten maximieren ihren Gewinn durch Mengenreduktion.", page), None);
+        // Meta-Satz über das Material
+        assert_eq!(check_note("Das Polypol", "Diese Folie erklärt das Polypol mit vielen Anbietern.", page), None);
+    }
+
+    #[test]
+    fn found_tasks_must_come_from_the_document() {
+        let text = "Aufgabe 1 (10 Punkte)\na) Erläutern Sie das Gesetz der Nachfrage.\nLösung: Steigt der Preis, sinkt die nachgefragte Menge.";
+        let found = vec![
+            Found { aufgabe: "Erläutern Sie das Gesetz der Nachfrage.".into(), loesung: "Steigt der Preis, sinkt die nachgefragte Menge.".into(), thema: "Gesetz der Nachfrage".into() },
+            Found { aufgabe: "Erläutern Sie das Gesetz der Nachfrage.".into(), loesung: "Angebot schafft sich seine eigene Nachfrage durch Investitionen.".into(), thema: "Saysches Theorem".into() },
+            Found { aufgabe: "Berechnen Sie die Kreuzpreiselastizität zwischen Kaffee und Tee.".into(), ..Default::default() },
+        ];
+        let kept = ground_found(found, text);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].thema, "Gesetz der Nachfrage");
+        // erfundene Lösung und erfundenes Thema werden leer, die Aufgabe bleibt
+        assert_eq!((kept[1].loesung.as_str(), kept[1].thema.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn tasks_find_their_unit() {
+        let units = vec![(1, stems(include_str!("../testdata/marktformen.txt"))), (2, stems(include_str!("../testdata/swot.txt")))];
+        assert_eq!(best_unit("Erläutern Sie, wann ein Unternehmen im Polypol seinen Gewinn maximiert.", &units), Some(1));
+        assert_eq!(best_unit("Ordnen Sie Stärken, Schwächen, Chancen und Risiken eines Cafés zu.", &units), Some(2));
+        // Stoff, der in keinem Skript steht
+        assert_eq!(best_unit("Berechnen Sie die Kreuzpreiselastizität von Kaffee und Tee.", &units), None);
+        assert_eq!(best_unit("Erläutern Sie kurz.", &units), None);
     }
 }

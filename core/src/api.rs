@@ -101,7 +101,7 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
             let mut st = conn
                 .prepare("SELECT c.id, c.name FROM course_left l JOIN courses c ON c.id = l.course_id WHERE l.user_id = ?1 AND c.shared = 1 ORDER BY c.name COLLATE NOCASE")
                 .map_err(err)?;
-            let rows = st.query_map([who.id], |r| Ok(DocOut { id: r.get(0)?, name: r.get(1)? })).map_err(err)?;
+            let rows = st.query_map([who.id], |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)? }))).map_err(err)?;
             ok(rows.collect::<Result<Vec<_>, _>>().map_err(err)?)
         }
         "rejoin_course" => {
@@ -139,24 +139,52 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
             conn.execute("DELETE FROM battles WHERE a_course = ?1 AND b_id IS NULL", [id]).map_err(err)?;
             ok(conn.execute("DELETE FROM courses WHERE id = ?1", [id]).map_err(err)?)
         }
+        // `kind`: skript (Standard) → Einheiten; uebung | klausur → keine Einheiten, die KI liest die Aufgaben im Hintergrund
         "import_document" => {
-            let (course_id, name, pages, figures) = args!(v, { course_id: i64, name: String, pages: Vec<String>, figures: Option<Vec<import::FigureIn>> });
+            let (course_id, name, pages, figures, kind) =
+                args!(v, { course_id: i64, name: String, pages: Vec<String>, figures: Option<Vec<import::FigureIn>>, kind: Option<String> });
             owner(role(&c.db.lock().unwrap(), who, course_id)?)?;
-            let r = import::store_document(&c.db, course_id, head(name.trim(), 200), &pages, &figures.unwrap_or_default()).map_err(err)?;
-            if r.units == 0 {
-                return Err(NO_TEXT.into());
-            }
+            let name = head(name.trim(), 200);
+            let r = match kind.as_deref().unwrap_or("skript") {
+                "skript" => {
+                    let r = import::store_document(&c.db, course_id, name, &pages, &figures.unwrap_or_default()).map_err(err)?;
+                    if r.units == 0 {
+                        return Err(NO_TEXT.into());
+                    }
+                    // Aufgaben ohne passenden Stoff finden ihn vielleicht im neuen Skript
+                    import::match_exercises(&c.db.lock().unwrap(), course_id).map_err(err)?;
+                    r
+                }
+                k @ ("uebung" | "klausur") => {
+                    if !import::store_exercise_doc(&c.db, course_id, name, k, &pages).map_err(err)? {
+                        return Err(NO_TEXT.into());
+                    }
+                    import::Report::default()
+                }
+                _ => return Err("Unbekannte Art von Dokument.".into()),
+            };
             c.wake();
             ok(r)
         }
         // Geändertes PDF: gleiche Abschnitte bleiben, geänderte prüft die KI, neue kommen dazu, weggefallene gehen.
         "replace_document" => {
             let (document_id, name, pages, figures) = args!(v, { document_id: i64, name: String, pages: Vec<String>, figures: Option<Vec<import::FigureIn>> });
-            doc_owner(&c.db.lock().unwrap(), who, document_id)?;
+            let course_id = {
+                let conn = c.db.lock().unwrap();
+                doc_owner(&conn, who, document_id)?;
+                let (course_id, kind): (i64, String) =
+                    conn.query_row("SELECT course_id, kind FROM documents WHERE id = ?1", [document_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+                if kind != "skript" {
+                    return Err("Übungen und Altklausuren lassen sich nicht ersetzen. Lösche sie und lade die neue Fassung hoch.".into());
+                }
+                course_id
+            };
             let r = import::replace_document(&c.db, document_id, head(name.trim(), 200), &pages, &figures.unwrap_or_default()).map_err(err)?;
             if r.same + r.changed + r.units == 0 {
                 return Err(NO_TEXT.into());
             }
+            // Aufgaben weggefallener Einheiten suchen neuen Stoff
+            import::match_exercises(&c.db.lock().unwrap(), course_id).map_err(err)?;
             c.wake();
             ok(r)
         }
@@ -165,7 +193,13 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
             let document_id = args!(v, { document_id: i64 });
             let conn = c.db.lock().unwrap();
             doc_owner(&conn, who, document_id)?;
-            ok(conn.execute("DELETE FROM documents WHERE id = ?1", [document_id]).map_err(err)?)
+            let course_id: i64 = conn.query_row("SELECT course_id FROM documents WHERE id = ?1", [document_id], |r| r.get(0)).map_err(err)?;
+            let n = conn.execute("DELETE FROM documents WHERE id = ?1", [document_id]).map_err(err)?;
+            // Aufgaben aus Übung und Altklausur zu gelöschten Einheiten suchen anderswo Stoff
+            import::match_exercises(&conn, course_id).map_err(err)?;
+            drop(conn);
+            c.wake();
+            ok(n)
         }
         // Reihenfolge der PDFs im Lernpfad: Einheiten eines PDFs bleiben zusammen und behalten ihre Folge.
         "reorder_documents" => {
@@ -203,6 +237,7 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
             ok(unit_terms(&c.db.lock().unwrap(), &format!("WHERE {} AND (t.term LIKE ?1 OR t.definition LIKE ?1)", can_see("?2")), params![like, who.id])?)
         }
         "explain" => ok(explain(c, who, args!(v, { unit_id: i64 }), on_token)?),
+        "slide_notes" => ok(slide_notes(c, who, args!(v, { unit_id: i64 }))?),
         "sheet" => ok(sheet(c, who, args!(v, { course_id: i64 }))?),
         "sheet_part" => {
             let (unit_id, wish, reset) = args!(v, { unit_id: i64, wish: Option<String>, reset: Option<bool> });
@@ -284,6 +319,12 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
             let xp = args!(v, { xp: i64 });
             ok(db::set_setting(&c.db.lock().unwrap(), &format!("goal:{}", who.id), &xp.clamp(5, 500).to_string()).map_err(err)?)
         }
+        "set_tour" => {
+            let version = args!(v, { version: i64 });
+            let conn = c.db.lock().unwrap();
+            // nur steigend: ein altes Gerät mit älterer Tour bietet sie sonst erneut an
+            ok(db::set_setting(&conn, &format!("tour:{}", who.id), &version.max(tour_seen(&conn, who)).to_string()).map_err(err)?)
+        }
         "retry_questions" => {
             let unit_id = args!(v, { unit_id: i64 });
             let conn = c.db.lock().unwrap();
@@ -360,7 +401,7 @@ pub fn call(c: &Core, who: &Who, cmd: &str, v: Value, on_token: &mut dyn FnMut(&
             let unit_id = args!(v, { unit_id: i64 });
             let conn = c.db.lock().unwrap();
             owner(unit_role(&conn, who, unit_id)?.1)?;
-            conn.execute("UPDATE units SET orga = NULL, status = 'pending', exam = NULL, explanation = NULL WHERE id = ?1", [unit_id]).map_err(err)?;
+            conn.execute("UPDATE units SET orga = NULL, status = 'pending', exam = NULL, explanation = NULL, slides = NULL WHERE id = ?1", [unit_id]).map_err(err)?;
             drop(conn);
             c.wake();
             ok(())
@@ -497,6 +538,21 @@ struct TierInfo {
 struct DocOut {
     id: i64,
     name: String,
+    /// skript | uebung | klausur
+    #[serde(default)]
+    kind: String,
+    /// Übung/Altklausur: Die KI liest die Aufgaben noch (1)
+    #[serde(default)]
+    reading: i64,
+    /// Gelesene Aufgaben, davon übernommen, ohne passenden Stoff im Skript, nicht umwandelbar
+    #[serde(default)]
+    tasks: i64,
+    #[serde(default)]
+    adopted: i64,
+    #[serde(default)]
+    unmatched: i64,
+    #[serde(default)]
+    failed: i64,
 }
 
 #[derive(Serialize)]
@@ -522,15 +578,18 @@ struct Course {
     wrong: i64,
     /// Prüfungsschwerpunkte (Text des Besitzers)
     exam_focus: String,
-    /// Vorschläge der KI aus Orga-Folien
+    /// Vorschläge der KI aus Orga-Folien und Themen der Altklausuren
     exam_hints: Vec<String>,
     /// Meine Klausurfragen: aus prüfungsrelevanten Einheiten oder von mir gemerkt
     exam: i64,
 }
 
-/// SQL: Frage `q` gehört für Nutzer `p` zum Prüfungstraining: Einheit passt zu den Schwerpunkten oder Frage gemerkt.
+/// SQL: Frage `q` stammt aus einer Altklausur.
+const KLAUSUR_Q: &str = "EXISTS(SELECT 1 FROM exercises e WHERE e.id = q.exercise_id AND e.origin = 'klausur')";
+
+/// SQL: Frage `q` gehört für Nutzer `p` zum Prüfungstraining: Einheit passt zu den Schwerpunkten, Frage aus einer Altklausur oder gemerkt.
 fn exam_question(p: &str) -> String {
-    format!("(COALESCE(u.exam, '[]') != '[]' OR EXISTS(SELECT 1 FROM progress pm WHERE pm.question_id = q.id AND pm.user_id = {p} AND pm.marked = 1))")
+    format!("(COALESCE(u.exam, '[]') != '[]' OR {KLAUSUR_Q} OR EXISTS(SELECT 1 FROM progress pm WHERE pm.question_id = q.id AND pm.user_id = {p} AND pm.marked = 1))")
 }
 
 #[derive(Serialize)]
@@ -547,13 +606,23 @@ fn courses(c: &Core, who: &Who) -> R<Vec<Course>> {
             "SELECT c.id, c.name, c.exam_date,
                (SELECT COUNT(*) FROM units u WHERE u.course_id = c.id),
                (SELECT COUNT(*) FROM units u WHERE u.course_id = c.id AND u.status != 'pending'),
-               (SELECT json_group_array(json_object('id', d.id, 'name', d.name)) FROM (SELECT id, name FROM documents WHERE course_id = c.id ORDER BY (SELECT MIN(idx) FROM units WHERE document_id = documents.id), id) d),
+               (SELECT json_group_array(json_object('id', d.id, 'name', d.name, 'kind', d.kind, 'reading', d.reading,
+                  'tasks', (SELECT COUNT(*) FROM exercises e WHERE e.document_id = d.id),
+                  'adopted', (SELECT COUNT(*) FROM exercises e WHERE e.document_id = d.id AND EXISTS(SELECT 1 FROM questions q WHERE q.exercise_id = e.id)),
+                  'unmatched', (SELECT COUNT(*) FROM exercises e WHERE e.document_id = d.id AND e.unit_id IS NULL),
+                  'failed', (SELECT COUNT(*) FROM exercises e WHERE e.document_id = d.id AND e.unit_id IS NOT NULL AND e.tried = 1
+                    AND NOT EXISTS(SELECT 1 FROM questions q WHERE q.exercise_id = e.id))))
+                FROM (SELECT id, name, kind, text IS NOT NULL AS reading FROM documents WHERE course_id = c.id
+                  ORDER BY kind != 'skript', (SELECT MIN(idx) FROM units WHERE document_id = documents.id), id) d),
                c.owner_id = ?1, c.shared, COALESCE(o.name, ''),
                (SELECT COUNT(*) FROM course_members m WHERE m.course_id = c.id), c.members_invite,
                (SELECT COUNT(*) FROM progress p JOIN questions q ON q.id = p.question_id JOIN units u ON u.id = q.unit_id
                  WHERE u.course_id = c.id AND p.user_id = ?1 AND p.wrong = 1 AND p.hidden = 0),
                c.exam_focus,
-               (SELECT json_group_array(h) FROM (SELECT exam_hint AS h FROM units WHERE course_id = c.id AND exam_hint != '' GROUP BY exam_hint ORDER BY MIN(idx))),
+               (SELECT json_group_array(h) FROM (SELECT h FROM (
+                  SELECT exam_hint AS h, MIN(idx) AS o FROM units WHERE course_id = c.id AND exam_hint != '' GROUP BY exam_hint
+                  UNION ALL SELECT topic, 1000000 + MIN(id) FROM exercises WHERE course_id = c.id AND origin = 'klausur' AND topic != '' GROUP BY topic)
+                  ORDER BY o LIMIT 24)),
                (SELECT COUNT(*) FROM questions q JOIN units u ON u.id = q.unit_id LEFT JOIN progress p ON p.question_id = q.id AND p.user_id = ?1
                  WHERE u.course_id = c.id AND COALESCE(p.hidden, 0) = 0 AND {})
              FROM courses c LEFT JOIN users o ON o.id = c.owner_id
@@ -701,7 +770,7 @@ fn course_path(c: &Core, who: &Who, course_id: i64) -> R<Vec<UnitNode>> {
     role(&conn, who, course_id)?;
     // Sichtbare Fragen = nicht von mir ausgeblendet; Box und Fälligkeit sind mein eigener Fortschritt.
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT u.id, u.idx, u.title, u.summary, u.status, u.q_state,
                (SELECT COUNT(*) FROM questions q LEFT JOIN progress p ON p.question_id = q.id AND p.user_id = ?3
                  WHERE q.unit_id = u.id AND COALESCE(p.hidden, 0) = 0),
@@ -710,9 +779,10 @@ fn course_path(c: &Core, who: &Who, course_id: i64) -> R<Vec<UnitNode>> {
                (SELECT COUNT(*) FROM questions q JOIN progress p ON p.question_id = q.id AND p.user_id = ?3
                  WHERE q.unit_id = u.id AND p.hidden = 0 AND p.box > 0 AND p.due_at <= ?2),
                (SELECT COUNT(*) FROM lessons l WHERE l.unit_id = u.id AND l.user_id = ?3),
-               u.document_id, d.name, COALESCE(u.exam, '[]') != '[]'
-             FROM units u JOIN documents d ON d.id = u.document_id WHERE u.course_id = ?1 ORDER BY u.idx",
-        )
+               u.document_id, d.name,
+               COALESCE(u.exam, '[]') != '[]' OR EXISTS(SELECT 1 FROM questions q WHERE q.unit_id = u.id AND {KLAUSUR_Q})
+             FROM units u JOIN documents d ON d.id = u.document_id WHERE u.course_id = ?1 ORDER BY u.idx"
+        ))
         .map_err(err)?;
     let rows = stmt
         .query_map(params![course_id, db::now(), who.id], |r| {
@@ -846,6 +916,27 @@ fn explain(c: &Core, who: &Who, unit_id: i64, on_token: &mut dyn FnMut(&str)) ->
         .map_err(err)?;
     c.db.lock().unwrap().execute("UPDATE units SET explanation = ?1 WHERE id = ?2", params![out, unit_id]).map_err(err)?;
     Ok(out)
+}
+
+/// Notizen zum Folien-Durchgehen: gespeichert, sonst schreibt die KI sie jetzt mit Vortritt (gilt für alle im Kurs).
+/// Passt ihre Zahl nicht zu den Folien (Lerntext geändert, im Hintergrund gescheitert), schreibt sie neu.
+fn slide_notes(c: &Core, who: &Who, unit_id: i64) -> R<Vec<Option<import::Note>>> {
+    let (text, stored): (String, Option<String>) = {
+        let conn = c.db.lock().unwrap();
+        unit_role(&conn, who, unit_id)?;
+        conn.query_row("SELECT source_text, orga, slides FROM units WHERE id = ?1", [unit_id], |r| {
+            let (source, orga): (String, Option<String>) = (r.get(0)?, r.get(1)?);
+            Ok((import::learn_text(&source, orga.as_deref()), r.get(2)?))
+        })
+        .map_err(err)?
+    };
+    let pages = import::pages_of(&text).len();
+    if let Some(notes) = stored.and_then(|s| serde_json::from_str::<Vec<Option<import::Note>>>(&s).ok()).filter(|n| n.len() == pages) {
+        return Ok(notes);
+    }
+    let notes = import::slide_notes(&c.ai, &text, true).map_err(err)?;
+    c.db.lock().unwrap().execute("UPDATE units SET slides = ?1 WHERE id = ?2", params![serde_json::to_string(&notes).unwrap(), unit_id]).map_err(err)?;
+    Ok(notes)
 }
 
 // ---------- Hilfsblatt ----------
@@ -1204,6 +1295,8 @@ struct Exercise {
     image: Option<String>,
     /// Gelernte Frage aus einer anderen Einheit, eingestreut zum Auffrischen
     refresh: bool,
+    /// Übernommen aus folie | uebung | klausur
+    origin: Option<String>,
 }
 
 /// Zeile aus der Datenbank → Aufgabe. Strukturaufgaben werden hier umgebaut, damit die Lösung im Kern bleibt.
@@ -1241,6 +1334,7 @@ fn to_exercise(p: Picked, rng: &mut learn::Shuffler) -> Exercise {
         spots: spots.iter().map(|s| [s.x, s.y, s.w, s.h]).collect(),
         image: if p.kind == "label" { p.image } else { None },
         kind: p.kind,
+        origin: p.origin,
         ..Default::default()
     }
 }
@@ -1265,7 +1359,7 @@ fn start_lesson(c: &Core, who: &Who, unit_id: Option<i64>, wrong_course: Option<
     let conn = c.db.lock().unwrap();
     let now = db::now();
     let mut rng = learn::Shuffler::new();
-    const SELECT: &str = "SELECT q.id, q.kind, q.prompt, q.options, q.groups, q.spots, f.image FROM";
+    const SELECT: &str = PICK;
 
     let mut picked: Vec<Picked>;
     let mut refresh: Vec<i64> = vec![];
@@ -1286,11 +1380,13 @@ fn start_lesson(c: &Core, who: &Who, unit_id: Option<i64>, wrong_course: Option<
         // Fällige zuerst, dann neue, dann die mit der niedrigsten Box. Ausgeblendete nie. Ohne LIMIT: erst die Grafik-Grenze, dann kürzen.
         picked = query_questions(
             &conn,
-            "SELECT q.id, q.kind, q.prompt, q.options, q.groups, q.spots, f.image FROM questions q
-             LEFT JOIN progress p ON p.question_id = q.id AND p.user_id = ?3 LEFT JOIN figures f ON f.id = q.figure_id
-             WHERE q.unit_id = ?1 AND COALESCE(p.hidden, 0) = 0
-             ORDER BY CASE WHEN p.box > 0 AND p.due_at <= ?2 THEN 0 WHEN COALESCE(p.box, 0) = 0 THEN 1 ELSE 2 END,
-                      COALESCE(p.box, 0), COALESCE(p.due_at, 0), q.id",
+            &format!(
+                "{PICK} questions q
+                 LEFT JOIN progress p ON p.question_id = q.id AND p.user_id = ?3 LEFT JOIN figures f ON f.id = q.figure_id
+                 WHERE q.unit_id = ?1 AND COALESCE(p.hidden, 0) = 0
+                 ORDER BY CASE WHEN p.box > 0 AND p.due_at <= ?2 THEN 0 WHEN COALESCE(p.box, 0) = 0 THEN 1 ELSE 2 END,
+                          COALESCE(p.box, 0), COALESCE(p.due_at, 0), q.id"
+            ),
             params![id, now, who.id],
         )?;
         one_label(&mut picked);
@@ -1365,7 +1461,7 @@ fn start_lesson(c: &Core, who: &Who, unit_id: Option<i64>, wrong_course: Option<
                  JOIN questions q ON q.id = p.question_id JOIN units u ON u.id = q.unit_id JOIN courses c ON c.id = u.course_id
                  LEFT JOIN figures f ON f.id = q.figure_id
                  WHERE p.user_id = ?3 AND p.hidden = 0 AND p.box > 0 AND p.due_at <= ?1 AND {}
-                 ORDER BY p.marked = 1 OR COALESCE(u.exam, '[]') != '[]' DESC, p.due_at LIMIT ?2",
+                 ORDER BY p.marked = 1 OR COALESCE(u.exam, '[]') != '[]' OR {KLAUSUR_Q} DESC, p.due_at LIMIT ?2",
                 can_see("?3")
             ),
             params![now, 10, who.id],
@@ -1431,7 +1527,12 @@ struct Picked {
     groups: String,
     spots: String,
     image: Option<String>,
+    /// Herkunft aus `exercises` (folie | uebung | klausur), None = von der KI oder selbst geschrieben
+    origin: Option<String>,
 }
+
+/// Spalten für [`query_questions`]; danach folgt die FROM-Klausel mit `q` (questions) und `f` (figures).
+const PICK: &str = "SELECT q.id, q.kind, q.prompt, q.options, q.groups, q.spots, f.image, (SELECT e.origin FROM exercises e WHERE e.id = q.exercise_id) FROM";
 
 /// Höchstens eine Grafik-Aufgabe je Lektion: die erste bleibt, weitere kommen in späteren Lektionen dran.
 fn one_label(v: &mut Vec<Picked>) {
@@ -1442,7 +1543,9 @@ fn one_label(v: &mut Vec<Picked>) {
 fn query_questions(conn: &Connection, sql: &str, p: impl rusqlite::Params) -> R<Vec<Picked>> {
     let mut stmt = conn.prepare(sql).map_err(err)?;
     let rows = stmt
-        .query_map(p, |r| Ok(Picked { id: r.get(0)?, kind: r.get(1)?, prompt: r.get(2)?, options: r.get(3)?, groups: r.get(4)?, spots: r.get(5)?, image: r.get(6)? }))
+        .query_map(p, |r| {
+            Ok(Picked { id: r.get(0)?, kind: r.get(1)?, prompt: r.get(2)?, options: r.get(3)?, groups: r.get(4)?, spots: r.get(5)?, image: r.get(6)?, origin: r.get(7)? })
+        })
         .map_err(err)?;
     rows.collect::<Result<_, _>>().map_err(err)
 }
@@ -1536,6 +1639,8 @@ struct Stats {
     streak: i64,
     xp_today: i64,
     goal: i64,
+    /// Bis zu welcher Version dieses Konto die App-Tour gesehen oder übersprungen hat (web/js/tour.js)
+    tour: i64,
     total_xp: i64,
     lessons: i64,
     due: i64,
@@ -1580,6 +1685,10 @@ fn visible_course(conn: &Connection, who: &Who, course_id: Option<i64>) -> Optio
 // ponytail: Tagesgrenzen in der Zeitzone des Geräts bzw. Servers. Zeitzone pro Nutzer, falls Leute aus verschiedenen Zeitzonen einen Server teilen.
 /// `names.course` = Kurs für Level und Titel (None: alle XP, feste Titel). Serie, Tagesziel, Kalender, Gesamt-XP und
 /// Trefferquote gelten für alles.
+fn tour_seen(conn: &Connection, who: &Who) -> i64 {
+    db::setting(conn, &format!("tour:{}", who.id)).and_then(|t| t.parse().ok()).unwrap_or(0)
+}
+
 fn stats_of(conn: &Connection, who: &Who, names: &motivation::Names) -> R<Stats> {
     let course = names.course;
     let days: Vec<i64> = column(conn, "SELECT DISTINCT CAST(julianday(date(finished_at, 'unixepoch', 'localtime')) AS INTEGER) FROM lessons WHERE user_id = ?1", [who.id])?;
@@ -1639,6 +1748,7 @@ fn stats_of(conn: &Connection, who: &Who, names: &motivation::Names) -> R<Stats>
         streak,
         xp_today: week.last().map(|d| d.xp).unwrap_or(0),
         goal: db::setting(conn, &format!("goal:{}", who.id)).and_then(|g| g.parse().ok()).unwrap_or(20),
+        tour: tour_seen(conn, who),
         total_xp,
         lessons,
         due,
@@ -2095,7 +2205,7 @@ fn battle_pool(conn: &Connection, course_id: i64, u1: i64, u2: i64) -> R<Vec<(i6
     let mut rng = learn::Shuffler::new();
     let picked = query_questions(
         conn,
-        "SELECT q.id, q.kind, q.prompt, q.options, q.groups, q.spots, NULL FROM questions q JOIN units u ON u.id = q.unit_id
+        "SELECT q.id, q.kind, q.prompt, q.options, q.groups, q.spots, NULL, NULL FROM questions q JOIN units u ON u.id = q.unit_id
          WHERE u.course_id = ?1 AND NOT EXISTS(SELECT 1 FROM progress p WHERE p.question_id = q.id AND p.hidden = 1 AND p.user_id IN (?2, ?3))
          ORDER BY RANDOM()",
         params![course_id, u1, u2],
@@ -2295,7 +2405,7 @@ fn battle_state(c: &Core, who: &Who, id: i64, with_exercises: bool) -> R<BattleO
     if with_exercises && state == "running" {
         let mut rng = learn::Shuffler::new();
         for q in qs {
-            let p = query_questions(&conn, "SELECT q.id, q.kind, q.prompt, q.options, q.groups, q.spots, f.image FROM questions q LEFT JOIN figures f ON f.id = q.figure_id WHERE q.id = ?1", [q])?;
+            let p = query_questions(&conn, &format!("{PICK} questions q LEFT JOIN figures f ON f.id = q.figure_id WHERE q.id = ?1"), [q])?;
             // shortcut: mitten im Battle gelöschte Frage → hier ist Schluss, das Battle endet per Zeitlimit; Platzhalter-Aufgabe, falls das vorkommt.
             let Some(p) = p.into_iter().next() else { break };
             exercises.push(to_exercise(p, &mut rng));
@@ -2525,6 +2635,31 @@ mod tests {
 
     const U2: Who = Who { id: 2, admin: false };
     const U3: Who = Who { id: 3, admin: false };
+
+    #[test]
+    fn tour_version_only_grows_per_account() {
+        let dir = tmp("tour");
+        let c = core(&dir);
+        seed(&c);
+        let tour = |who: &Who| run(&c, who, "stats", serde_json::json!({})).unwrap()["tour"].as_i64();
+        assert_eq!(tour(&crate::LOCAL), Some(0));
+        run(&c, &crate::LOCAL, "set_tour", serde_json::json!({ "version": 2 })).unwrap();
+        run(&c, &crate::LOCAL, "set_tour", serde_json::json!({ "version": 1 })).unwrap();
+        assert_eq!(tour(&crate::LOCAL), Some(2), "ein älteres Gerät setzt die Tour nicht zurück");
+        assert_eq!(tour(&U2), Some(0), "jedes Konto hat seine eigene Tour");
+    }
+
+    #[test]
+    fn same_words_fit_any_of_their_gaps() {
+        let spot = |l: &str| json!({ "x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1, "label": l });
+        let spots = json!([spot("Liter"), spot("Liter"), spot("Kilogramm")]).to_string();
+        let label = |given: &[&str]| grade("label", "", "[]", "", "[]", &spots, &json!(given).to_string()).0;
+        assert!(label(&["Liter", " liter", "Kilogramm"]));
+        assert!(!label(&["Liter", "Kilogramm", "Liter"]));
+        let cloze = |given: &[&str]| grade("cloze", "[Liter] Wasser und [Liter] Milch wiegen [Kilogramm].", "[]", "", "[]", "[]", &json!(given).to_string()).0;
+        assert!(cloze(&["Liter", "Liter", "Kilogramm"]));
+        assert!(!cloze(&["Kilogramm", "Liter", "Liter"]));
+    }
 
     #[test]
     fn migrates_v0_progress() {
@@ -3436,5 +3571,74 @@ mod tests {
         let c = core(&dir);
         let (_, unit, _, _) = seed(&c);
         assert_eq!(run(&c, &crate::LOCAL, "unit", json!({ "unitId": unit })).unwrap()["text"], "Text");
+    }
+
+    #[test]
+    fn exam_tasks_go_to_training_and_suggestions() {
+        let dir = tmp("klausur");
+        let c = core(&dir);
+        let (course, unit, _, _) = seed(&c);
+        let import = |kind: &str, name: &str, pages: &[&str]| run(&c, &crate::LOCAL, "import_document", json!({ "courseId": course, "name": name, "pages": pages, "kind": kind }));
+        assert!(import("quatsch", "x.pdf", &["Text"]).is_err());
+        assert_eq!(import("klausur", "ws23.pdf", &["   "]).unwrap_err(), NO_TEXT);
+        assert_eq!(import("klausur", "ws23.pdf", &["Aufgabe 1: Erläutern Sie das Gesetz der Nachfrage."]).unwrap()["units"], 0);
+        let doc: i64 = c.db.lock().unwrap().query_row("SELECT id FROM documents WHERE kind = 'klausur'", [], |r| r.get(0)).unwrap();
+        // Übung und Altklausur erzeugen keine Einheiten; die KI liest zuerst ihre Aufgaben
+        assert_eq!(run(&c, &crate::LOCAL, "course_path", json!({ "courseId": course })).unwrap().as_array().unwrap().len(), 1);
+        assert!(matches!(db::next_task(&c.db.lock().unwrap()).unwrap(), Some(db::Task::Extract { document_id, .. }) if document_id == doc));
+        assert!(run(&c, &crate::LOCAL, "replace_document", json!({ "documentId": doc, "name": "neu.pdf", "pages": ["Text"] })).is_err());
+        let course_json = || run(&c, &crate::LOCAL, "courses", Value::Null).unwrap()[0].clone();
+        assert_eq!(course_json()["documents"][1]["reading"], 1);
+
+        // Wie nach dem Lesen: eine Aufgabe zur Einheit, eine ohne Stoff
+        {
+            let conn = c.db.lock().unwrap();
+            conn.execute("UPDATE documents SET text = NULL WHERE id = ?1", [doc]).unwrap();
+            conn.execute(
+                "INSERT INTO exercises(id, course_id, document_id, unit_id, origin, text, topic) VALUES
+                   (1, ?1, ?2, ?3, 'klausur', 'Erläutern Sie das Gesetz der Nachfrage.', 'Gesetz der Nachfrage'),
+                   (2, ?1, ?2, NULL, 'klausur', 'Berechnen Sie die Kreuzpreiselastizität.', 'Kreuzpreiselastizität')",
+                params![course, doc, unit],
+            )
+            .unwrap();
+        }
+        // Übernehmen, solange die Einheit dran ist
+        assert!(matches!(db::next_task(&c.db.lock().unwrap()).unwrap(), Some(db::Task::Adopt { ref exercise, .. }) if exercise.id == 1));
+        {
+            let conn = c.db.lock().unwrap();
+            conn.execute("UPDATE exercises SET tried = 1", []).unwrap();
+            conn.execute("INSERT INTO questions(id, unit_id, kind, prompt, options, answer, exercise_id) VALUES(50, ?1, 'true_false', 'Steigt der Preis, sinkt die Menge.', '[\"Richtig\",\"Falsch\"]', 'Richtig', 1)", [unit]).unwrap();
+        }
+        let cj = course_json();
+        assert_eq!(cj["exam"], 1, "Altklausur-Frage zählt fürs Prüfungstraining");
+        assert_eq!(cj["exam_hints"], json!(["Gesetz der Nachfrage", "Kreuzpreiselastizität"]));
+        assert_eq!((cj["documents"][1]["tasks"].as_i64(), cj["documents"][1]["adopted"].as_i64(), cj["documents"][1]["unmatched"].as_i64()), (Some(2), Some(1), Some(1)));
+        assert_eq!(run(&c, &crate::LOCAL, "course_path", json!({ "courseId": course })).unwrap()[0]["exam"], true);
+        let lesson = run(&c, &crate::LOCAL, "start_lesson", json!({ "examCourse": course })).unwrap();
+        let ex = lesson["exercises"].as_array().unwrap();
+        assert_eq!(ex.len(), 1);
+        assert_eq!((ex[0]["id"].as_i64(), ex[0]["origin"].as_str()), (Some(50), Some("klausur")));
+
+        // Skript weg: Frage weg, Aufgabe wartet auf neuen Stoff und findet ihn im nächsten Skript
+        run(&c, &crate::LOCAL, "delete_document", json!({ "documentId": 20 })).unwrap();
+        let unit_of = |id: i64| c.db.lock().unwrap().query_row("SELECT unit_id FROM exercises WHERE id = ?1", [id], |r| r.get::<_, Option<i64>>(0)).unwrap();
+        assert_eq!(unit_of(1), None);
+        import("skript", "neu.pdf", &["Das Gesetz der Nachfrage: Steigt der Preis, sinkt die nachgefragte Menge, alles andere bleibt gleich."]).unwrap();
+        assert!(unit_of(1).is_some());
+        assert_eq!(unit_of(2), None);
+    }
+
+    #[test]
+    fn slide_notes_from_storage_until_the_slides_change() {
+        let dir = tmp("slides");
+        let c = core(&dir);
+        let (_, unit, _, _) = seed(&c);
+        let notes = json!([{ "about": "Nachfrage", "key": "Text" }]);
+        c.db.lock().unwrap().execute("UPDATE units SET slides = ?1 WHERE id = ?2", params![notes.to_string(), unit]).unwrap();
+        assert_eq!(run(&c, &crate::LOCAL, "slide_notes", json!({ "unitId": unit })).unwrap(), notes);
+        assert_eq!(run(&c, &U3, "slide_notes", json!({ "unitId": unit })).unwrap_err(), DENIED);
+        // Zwei Folien, eine Notiz: passt nicht mehr → die KI müsste neu schreiben (hier ohne Modell: Fehler statt alter Notizen)
+        c.db.lock().unwrap().execute("UPDATE units SET source_text = 'Folie eins\n\nFolie zwei' WHERE id = ?1", [unit]).unwrap();
+        assert!(run(&c, &crate::LOCAL, "slide_notes", json!({ "unitId": unit })).is_err());
     }
 }

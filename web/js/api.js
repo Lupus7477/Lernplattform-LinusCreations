@@ -1,8 +1,9 @@
 // Brücke zum Kern. Drei Wege, dieselben Befehle:
 //  - Tauri-App: invoke("rpc") → Rust (lokal oder, wenn verbunden, an den eigenen Server weitergeleitet)
 //  - Web-App vom eigenen Server: fetch("api/rpc/<cmd>"), Ereignisse per Server-Sent Events
-//  - Entwicklung im Browser: dev/mock-tauri.js setzt ein nachgebautes __TAURI__
-const T = () => window.__TAURI__;
+//  - Entwicklung im Browser: dev/mock-tauri.js als nachgebautes __TAURI__
+//  - App-Tour (?demo): derselbe Mock als __LERNPFAD_DEMO__ vor allem anderen, damit die echten Daten unberührt bleiben
+const T = () => window.__LERNPFAD_DEMO__ ?? window.__TAURI__;
 
 /** Text eines Fehlers, überall gleich (Befehle liefern Text, JS wirft Error-Objekte). */
 export function message(e) {

@@ -289,17 +289,16 @@ export function openLesson({ unitId = null, wrongCourse = null, examCourse = nul
     };
   }
 
-  /** Ordnet Begriffe den Zielen zu, auch wenn ein Wort mehrfach vorkommt (z. B. zweimal „Blatt“). */
-  function assign(chips, wants) {
-    const free = new Set(chips);
+  /** Ordnet Begriffe den Zielen zu, auch wenn ein Wort mehrfach vorkommt (z. B. dreimal „Liter“).
+   *  Gleich geschriebene Begriffe sind austauschbar: Was schon an einer passenden Stelle liegt, bleibt dort. */
+  function assign(pl, wants) {
+    const free = new Set(pl.chips);
     const plan = new Map();
-    wants.forEach((w, zi) => {
-      const c = [...free].find((x) => norm(x.textContent) === norm(w));
-      if (c) {
-        free.delete(c);
-        plan.set(c, zi);
-      }
-    });
+    const fits = (zi) => (x) => free.has(x) && norm(x.textContent) === norm(wants[zi]);
+    const take = (c, zi) => c && (free.delete(c), plan.set(c, zi));
+    wants.forEach((_, zi) => take(pl.inZone(zi).find(fits(zi)), zi));
+    const done = new Set(plan.values());
+    wants.forEach((_, zi) => done.has(zi) || take(pl.chips.find(fits(zi)), zi));
     return (c) => plan.get(c) ?? null;
   }
 
@@ -320,7 +319,7 @@ export function openLesson({ unitId = null, wrongCourse = null, examCourse = nul
       value: () => (ex.kind === "fill_blank" ? words()[0] || null : words()),
       text: () => words().join(" · "),
       mark(ok, expected, solution) {
-        pl.settle(assign(pl.chips, solution ?? [expected]));
+        pl.settle(assign(pl, solution ?? [expected]));
       },
     };
   }
@@ -421,7 +420,7 @@ export function openLesson({ unitId = null, wrongCourse = null, examCourse = nul
       value: () => words(),
       text: () => words().map((w, i) => `${i + 1} ${w || "–"}`).join(" · "),
       mark(ok, expected, solution) {
-        pl.settle(assign(pl.chips, solution ?? []));
+        pl.settle(assign(pl, solution ?? []));
       },
     };
   }
@@ -480,7 +479,9 @@ export function openLesson({ unitId = null, wrongCourse = null, examCourse = nul
     menuBtn.hidden = !ex.id || !!battleId; // „Zuordnen“ kommt aus den Begriffen, nicht aus einer Frage; im Battle läuft die Zeit
     const view = { mc: () => choice(ex), true_false: () => choice(ex, true), fill_blank: () => blank(ex), cloze: () => blank(ex), sort: () => board(ex), order: () => chain(ex), label: () => figure(ex) }[ex.kind];
     cur.view = view ? view() : match(ex);
-    const label = ex.kind === "sort" && ex.groups.length === 4 ? "Fülle die Matrix" : LABEL[ex.kind];
+    const kind = ex.kind === "sort" && ex.groups.length === 4 ? "Fülle die Matrix" : LABEL[ex.kind];
+    const from = { klausur: "Aus der Altklausur", uebung: "Aus der Übung", folie: "Aus den Folien" }[ex.origin];
+    const label = from ? `${from} · ${kind}` : kind;
     body.classList.toggle("fit", !!cur.view.fit);
     body.replaceChildren(
       ...[

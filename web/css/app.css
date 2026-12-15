@@ -63,6 +63,7 @@
   --z-sheet: 50;
   --z-toast: 60;
   --z-confetti: 70;
+  --z-tour: 80;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -476,6 +477,11 @@ main:focus,
 }
 .btn.block {
   width: 100%;
+  /* breite Knöpfe tragen eingesetzte Titel („Weiter mit: …“): umbrechen statt überlaufen */
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  padding-block: 12px;
 }
 .btn.secondary {
   --face: var(--card);
@@ -543,6 +549,9 @@ main:focus,
   border-radius: var(--r-lg);
   padding: 20px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  hyphens: auto;
   gap: 14px;
 }
 
@@ -789,6 +798,9 @@ textarea.input {
 
 .empty {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  hyphens: auto;
   justify-items: center;
   text-align: center;
   gap: 14px;
@@ -817,6 +829,9 @@ textarea.input {
 /* ---------- Lernpfad ---------- */
 .course-head {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  hyphens: auto;
   gap: 6px;
 }
 .course-head .exam,
@@ -1113,6 +1128,7 @@ textarea.input {
   z-index: var(--z-lesson);
   display: grid;
   grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
   background: var(--paper);
   transition:
     opacity 220ms ease,
@@ -1183,6 +1199,8 @@ textarea.input {
   /* --cover: Höhe, die das Feedback über der Prüfen-Zeile verdeckt (per JS) */
   padding: 20px 0 calc(32px + var(--cover, 0px));
   display: grid;
+  /* sonst dehnt ein langer Text die Spalte über den Bildschirm (wie bei .page) */
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
   align-content: start;
 }
@@ -1539,12 +1557,21 @@ textarea.input {
 /* ---------- Lektion fertig ---------- */
 .done-screen {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* mit min-height wachsen auto-Zeilen nur bis 100 %, darüber bliebe ein zweizeiliger Knopf auf 52 px */
+  grid-auto-rows: max-content;
+  overflow-wrap: anywhere;
+  hyphens: auto;
   justify-items: center;
   align-content: center;
   text-align: center;
   gap: 22px;
   min-height: 100%;
   padding: 24px 0;
+}
+.done-screen > *,
+.empty > * {
+  max-width: 100%;
 }
 .done-screen .flame {
   width: 120px;
@@ -1854,6 +1881,7 @@ textarea.input {
   font-size: 0.88rem;
 }
 .rival b {
+  min-width: 0; /* sonst greift die Ellipse nie und der Name schiebt die Lektion breiter */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2101,6 +2129,23 @@ textarea.input {
   overflow-wrap: anywhere;
   line-height: 1.6;
   color: var(--ink-2);
+}
+
+/* ---------- Folien durchgehen ---------- */
+.slide-note {
+  display: grid;
+  gap: 8px;
+  background: var(--marker-soft);
+  font-size: 1.05rem;
+}
+.slides .source-text {
+  font-size: 1.02rem;
+}
+.slide-nav .btn {
+  flex: 1;
+}
+.icon.flip {
+  scale: -1 1;
 }
 .q-list {
   display: grid;
@@ -2751,6 +2796,10 @@ textarea.input {
   align-items: baseline;
   gap: 4px 12px;
 }
+.level-head b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .level-head .num,
 .level-head span {
   font-size: 0.9rem;
@@ -2794,6 +2843,9 @@ textarea.input {
   gap: 8px;
 }
 .badge-row .badge {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3371,5 +3423,130 @@ textarea.input {
   }
   .sheet-page:last-child {
     break-after: auto;
+  }
+}
+
+/* ---------- App-Tour (js/tour.js) ---------- */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tour);
+}
+.tour[hidden] {
+  display: none;
+}
+/* fängt jeden Tipp ab: Die App darunter ist nur zu sehen, Tipp-Fragen prüft die Tour selbst */
+.tour-catch {
+  position: absolute;
+  inset: 0;
+}
+/* Rahmen ums Ziel; sein riesiger Schatten dunkelt alles andere ab. Wandert per transform von Ziel zu Ziel. */
+.tour-ring {
+  --ring: var(--royal);
+  --dim: var(--scrim);
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 14px;
+  box-shadow:
+    0 0 0 3px var(--ring),
+    0 0 0 200vmax var(--dim);
+  pointer-events: none;
+  transition:
+    transform 260ms var(--ease-out),
+    width 260ms var(--ease-out),
+    height 260ms var(--ease-out);
+}
+.tour-ring.bare {
+  --ring: transparent;
+}
+/* Tipp-Frage: die echte Oberfläche frei sichtbar, der Rahmen kommt erst mit der Antwort */
+.tour-ring.ask {
+  --ring: transparent;
+  --dim: transparent;
+}
+.tour-ring.right {
+  --ring: var(--right);
+}
+.tour-ring.hint {
+  --ring: var(--marker);
+}
+.tour-tap {
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  border: 3px solid var(--wrong);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.tour-card {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  max-width: 440px;
+  margin-inline: auto;
+  display: grid;
+  gap: 8px;
+  padding: 14px 18px 18px;
+  background: var(--card);
+  border: 2px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+.tour-card.at-top {
+  bottom: auto;
+  top: calc(12px + env(safe-area-inset-top));
+}
+.tour-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+}
+.tour-count {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.tour-end {
+  margin-left: auto;
+  min-height: 40px;
+  padding-inline: 10px;
+}
+.tour-card h2 {
+  font-size: 1.25rem;
+}
+.tour-card h2:focus {
+  outline: none;
+}
+.tour-result {
+  font-weight: 700;
+}
+.tour-result:empty {
+  display: none;
+}
+.tour-result.right {
+  color: var(--right-ink);
+}
+.tour-result.wrong {
+  color: var(--wrong-ink);
+}
+.tour-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+.tour-actions .btn {
+  flex: 1 1 auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-ring {
+    transition: none;
   }
 }

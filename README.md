@@ -15,9 +15,9 @@ Die Apps laufen **immer lokal**. Optional verbinden sie sich mit deinem Server (
 
 ## So funktioniert es
 
-1. **Hinzufügen:** PDF auswählen. Der Text wird im Gerät bzw. Browser gelesen (pdf.js) und in Abschnitte von etwa 5000 Zeichen geteilt. Dabei werden auch Grafiken gesucht (siehe unten).
+1. **Hinzufügen:** Art wählen (Skript, Übung oder Altklausur), dann das PDF. Der Text wird im Gerät bzw. Browser gelesen (pdf.js). Ein Skript wird in Abschnitte von etwa 5000 Zeichen geteilt, dabei werden auch Grafiken gesucht (siehe unten). Übungen und Altklausuren siehe [unten](#übungen-und-altklausuren).
 2. **Vorbereiten (KI, im Hintergrund):** Pro Abschnitt sortiert die KI zuerst Seiten mit reinem Organisatorischem aus (siehe unten). Dann erzeugt sie Titel, Zusammenfassung und die wichtigsten Begriffe. Fragen entstehen, wenn eine Einheit dran ist; die nächste wird vorab vorbereitet. Danach schreibt die KI 1–2 Strukturaufgaben, die zum Stoff passen. Jede Frage löst sie zur Kontrolle ein zweites Mal blind am Text; weicht sie ab, fliegt die Frage.
-3. **Lernen (ohne KI):** Die Antworten prüft der Code, nicht die KI.
+3. **Lernen (ohne KI):** Du entscheidest selbst: erst die [Folien durchgehen](#folien-durchgehen) oder gleich mit den Fragen anfangen. Die Antworten prüft der Code, nicht die KI.
    - Multiple Choice, Richtig/Falsch, Lückentext (eine oder mehrere Lücken), Begriffe zuordnen
    - **Matrix füllen:** Aussagen in Felder ziehen oder antippen. Vier Felder werden zur 2×2-Matrix, eine SWOT bekommt die Achsen intern/extern und hilfreich/schädlich. Ab Stufe 2 als Szenario („Erstelle die SWOT für ein Café“) mit Aussagen, die nirgends hingehören.
    - **Reihenfolge:** Schritte eines Ablaufs zur Prozesskette ordnen.
@@ -67,6 +67,31 @@ Die Apps laufen **immer lokal**. Optional verbinden sie sich mit deinem Server (
   - Bilder ohne Textebene (Karte, Foto) werden mitgespeichert; ihre Stellen setzt man über „+ Aufgabe“ selbst.
   - Für schon eingelesene PDFs: Kurs bearbeiten → „Grafiken zum Beschriften“ → dieselbe Datei wählen.
 
+### Folien durchgehen
+
+Damit niemand ins kalte Wasser springt: Pfad → Einheit → **Folien durchgehen** (auch auf der Lernkarte). Das ist freiwillig, „Lektion starten“ steht gleichrangig daneben.
+
+- Folie für Folie, mit Zurück/Weiter oder den Pfeiltasten. Über jeder Folie steht eine kurze Notiz: **Es geht um:** … **Wichtig ist:** …
+- Gezeigt wird der Text der Folie (ohne Organisatorisches), kein Bild. Es wird also nichts zusätzlich gespeichert, und es geht auch für schon eingelesene PDFs.
+- **Die KI schreibt, der Code prüft:** Der Satz unter „Wichtig ist“ muss aus der Folie stammen (wie der Klausur-Hinweis), Beispiele und Sätze über das Material fliegen raus. Fällt eine Notiz durch, steht die Folie ohne Notiz da.
+- Die Notizen gelten für alle im Kurs gleich. Für die Einheiten, die gerade dran sind, schreibt die KI sie vorab im Hintergrund; fehlen sie beim Öffnen, schreibt sie sie sofort mit Vortritt. Die Folien selbst stehen dabei schon da.
+- Am Ende: „Jetzt üben“. Wird der Abschnitt neu analysiert, entstehen neue Notizen.
+
+### Übungen und Altklausuren
+
+Hinzufügen → **Übung** oder **Altklausur**, dann das PDF. Daraus entstehen keine Einheiten, sondern Fragen in den passenden Einheiten deines Skripts. Lade das Skript also zuerst hoch.
+
+1. **Aufgaben lesen (KI):** Jede Teilaufgabe einzeln, mit Musterlösung, wenn sie im PDF steht, und einem Thema in wenigen Wörtern. Aufgabe, Lösung und Thema müssen wörtlich aus dem PDF stammen, sonst fallen sie weg.
+2. **Zuordnen (nur Code):** Jede Aufgabe kommt in die Einheit, deren Text die meisten ihrer Fachwörter enthält. Seltene Fachwörter zählen mehr. Deckt keine Einheit mindestens die Hälfte ab, bleibt die Aufgabe „ohne passenden Stoff im Skript“. Kommt später ein Skript dazu, sucht sie dort erneut.
+3. **Übernehmen (KI, mit Selbstprüfung):** Freitext gibt es weiterhin nicht. Die KI macht aus der Aufgabe Multiple Choice, Richtig/Falsch, Lückentext, Reihenfolge oder Matrix, nah an der Fragestellung. Die richtige Antwort muss im Skript (oder der Musterlösung) stehen, sonst wird nichts übernommen. Danach löst die KI die Frage blind nach, wie jede andere.
+4. **Ähnlich fragen:** Neue KI-Fragen einer Einheit orientieren sich an bis zu drei ihrer Übungs- und Klausuraufgaben (Altklausur zuerst): gleiche Denkweise und Schwierigkeit, in den Aufgabentypen der App.
+
+- **Fragen direkt in den Folien** wie „Was versteht man unter …?“, „Kontrollfrage: …“ oder „Nennen Sie …“ findet der Code beim Analysieren selbst und übernimmt sie genauso.
+- In der Lektion steht dann „Aus der Altklausur“, „Aus der Übung“ oder „Aus den Folien“ über der Frage.
+- Die Kurskarte zeigt je PDF, wie viele Aufgaben gelesen, übernommen, noch offen oder ohne passenden Stoff sind.
+- **Altklausuren und Prüfung:** Ihre Fragen kommen automatisch ins Prüfungstraining, und ihre Einheit bekommt die Zielscheibe. Ihre Themen erscheinen unter Prüfungsschwerpunkte als Vorschlag. Gesetzt wird dort nichts automatisch.
+- Übungen und Altklausuren lassen sich nicht ersetzen, nur löschen und neu hochladen. Mit dem PDF gehen auch die Fragen daraus.
+
 ### Nur Lerninhalt: Organisatorisches fliegt raus
 
 Folien wie „Klausur am 14.02.“, „Sprechstunde Mi 10 Uhr“ oder die Literaturliste sind kein Lernstoff.
@@ -83,13 +108,13 @@ Kurs bearbeiten → **Prüfungsschwerpunkte**: ein Thema pro Zeile. Drei Wege do
 
 - **Selbst eintragen**, z. B. aus Stoffplan, Lernzielen oder einer Altklausur.
 - **Aus PDF übernehmen:** Der Text kommt ins Feld, du streichst, was nicht drankommt.
-- **Vorschläge aus deinen Folien:** Was auf den aussortierten Orga-Folien zur Prüfung steht („Klausurrelevant: Kapitel 1–3“), bietet die App zum Antippen an. Ein Vorschlag zählt nur, wenn seine Wörter wirklich im Material stehen. Nichts wird automatisch übernommen.
+- **Vorschläge aus deinen Folien und Altklausuren:** Was auf den aussortierten Orga-Folien zur Prüfung steht („Klausurrelevant: Kapitel 1–3“) und die Themen der Altklausur-Aufgaben bietet die App zum Antippen an. Ein Vorschlag zählt nur, wenn seine Wörter wirklich im Material stehen. Nichts wird automatisch übernommen.
 
 Danach ordnet die KI jede Einheit den Themen zu (kurzer Aufruf mit Titel, Zusammenfassung und Begriffen).
 
 - Prüfungsrelevante Einheiten tragen im Pfad eine kleine Zielscheibe. Ihre Fragen schreibt die KI schon vorab und mit Blick auf den Schwerpunkt. Die Erklärung geht besonders darauf ein.
 - **Für die Klausur merken:** In der Lektion über `⋯` oder auf der Lernkarte. Das gilt nur für dich.
-- **Prüfungstraining:** Lernpfad → „Prüfungsthemen üben“ oder Wiederholen → „Für die Klausur“. Es nimmt die Fragen der relevanten Einheiten und deine gemerkten, fällige zuerst.
+- **Prüfungstraining:** Lernpfad → „Prüfungsthemen üben“ oder Wiederholen → „Für die Klausur“. Es nimmt die Fragen der relevanten Einheiten, die aus Altklausuren und deine gemerkten, fällige zuerst.
 
 ### Hilfsblatt zum Mitnehmen
 
@@ -153,6 +178,17 @@ Unklar formuliert oder nicht prüfungsrelevant? In der Lektion über `⋯` oder 
 - **Bearbeiten:** gilt für alle, die den Kurs nutzen.
 - **Ausblenden:** nur für dich, mit „Rückgängig“. Sind alle Fragen einer Einheit ausgeblendet, schreibt die KI eine neue Runde.
 - **Für alle löschen:** nur der Besitzer eines geteilten Kurses.
+
+### App-Tour
+
+Beim ersten Start bietet die App eine Tour an. „Überspringen“ oder Schließen gilt als gesehen. Im Profil unter „Über Lernpfad“ startet sie jederzeit neu.
+
+- **Teil 1, Probier's aus:** eine kurze Lektion mit Fragen über die App, jeder Aufgabentyp einmal, mit Erklärung nach jeder Antwort.
+- **Teil 2, Rundgang:** Hervorhebungen in der echten Oberfläche, von Hochladen über Hilfsblatt und Wiederholen bis Profil (Battle nur mit Server-Konto). Manche Schritte sind Tipp-Fragen („Tippe darauf“).
+- **Beispieldaten:** Die Tour läuft im Demo-Modus (`?demo=<gesehen>`) mit dem Beispielkurs aus [web/dev/mock-tauri.js](web/dev/mock-tauri.js). Eigene Daten, Einstellungen und Erinnerungen bleiben unberührt.
+- **Pro Konto:** gespeichert als Tour-Version (`set_tour`, in `stats.tour`).
+
+Neue Funktion? In [web/js/tour.js](web/js/tour.js) einen Schritt mit `since: <nächste Version>` anhängen und in der Ansicht ein `data-tour`-Attribut als Ziel setzen, bei Bedarf Beispieldaten im Mock ergänzen. Wer die Tour schon kennt, bekommt beim nächsten Start „Neu in Lernpfad“ mit nur den neuen Schritten.
 
 ## Fehler melden
 

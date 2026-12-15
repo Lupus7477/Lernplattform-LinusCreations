@@ -1,8 +1,12 @@
-// Nur für die Entwicklung im Browser (ohne Tauri): ahmt den Rust-Kern mit Beispieldaten nach.
-// Wird von main.js ausschließlich geladen, wenn window.__TAURI__ fehlt.
-// Parameter: ?ai=ready (KI sofort bereit), ?empty (ohne Kurse), ?server (als Server-Konto), ?server&login (Anmeldung)
+// Ahmt den Rust-Kern mit Beispieldaten nach. Zwei Einsätze (main.js entscheidet):
+//  - Entwicklung im Browser ohne Tauri: wird zu window.__TAURI__
+//  - App-Tour (?demo=<gesehene Version>): wird zu window.__LERNPFAD_DEMO__, auch in der echten App. Die Tour zeigt so
+//    echte Bildschirme mit diesem Beispielkurs, ohne die Daten der Nutzer anzufassen. Was die Tour zeigt, braucht hier Daten.
+// Parameter: ?ai=ready (KI sofort bereit), ?empty (ohne Kurse), ?server (als Server-Konto), ?server&login (Anmeldung),
+// ?long (sehr lange Texte: Kursname, Einheitstitel, Erfolge, Motivationssatz, Gegnername; zum Prüfen am Handy)
 
 const q = new URLSearchParams(location.search);
+const SERVER = q.has("server") || q.has("tourserver"); // tourserver: App-Tour eines Server-Kontos (mit Battle)
 const listeners = {};
 const fire = (ev, payload) => (listeners[ev] || []).forEach((fn) => fn({ payload }));
 const now = () => Math.floor(Date.now() / 1000);
@@ -15,7 +19,7 @@ const TIERS = [
   { id: "ausgewogen", label: "Ausgewogen (Qwen3.5 4B, 2,7 GB)", size: 2740937888 },
 ];
 // ?ai=ready: KI da, ?ai=missing: noch nicht geladen (die App fragt erst), sonst: lädt gerade
-const aiStart = q.get("ai") === "ready" ? "ready" : q.get("ai") === "missing" ? "missing" : "downloading";
+const aiStart = q.get("ai") === "ready" || q.has("demo") ? "ready" : q.get("ai") === "missing" ? "missing" : "downloading";
 let ai = { state: aiStart, done: 0, total: TIERS[1].size, size: TIERS[1].size, tier: "ausgewogen", label: TIERS[1].label, loaded: false };
 function download() {
   ai = { ...ai, state: "downloading", done: 0 };
@@ -189,7 +193,7 @@ const visible = () => db.questions.filter((x) => !x.hidden);
 const sheetParts = new Map();
 const sheetMine = new Map(); // eigene Fassungen („fasse … neu zusammen“), wie sheet_mine
 const WRONG = new Set([5, 6, 11, 14]);
-let user = q.has("server") && !q.has("login") ? { name: "Alex", admin: true } : null;
+let user = SERVER && !q.has("login") ? { name: "Alex", admin: true } : null;
 const sessions = [
   { id: 1, label: "Firefox · Linux", ip: "192.168.1.20", last_seen: now() - 60, current: true },
   { id: 2, label: "Lernpfad-App · Android", ip: "192.168.1.31", last_seen: now() - 3 * DAY, current: false },
@@ -234,6 +238,11 @@ const BADGES = [
   { id: "week", title: "Eine Woche", desc: "Lerne 7 Tage in Folge.", icon: "calendar-blank", global: true },
   { id: "comeback", title: "Wieder da", desc: "Lerne nach ein paar Tagen Pause weiter. Pausen gehören dazu.", icon: "arrow-clockwise", global: true },
 ];
+const LONG = q.has("long");
+if (LONG && db.courses.length) {
+  db.courses[0].name = "Einführung in die Betriebswirtschaftslehre und Kreuzpreiselastizitätsberechnung";
+  for (const u of db.units) if (u.status === "ready") u.title += ": Grundlagen, Anwendungen und typische Klausuraufgaben (Teil 2)";
+}
 const courseName = (id) => db.courses.find((c) => c.id === id)?.name;
 const courseOf = (l) => l.course_id ?? db.units.find((u) => u.id === l.unit_id)?.course_id ?? null;
 const badgeKey = (b, courseId) => (b.global ? b.id : `${courseId}:${b.id}`);
@@ -248,7 +257,8 @@ const badgeOut = (b, courseId) => ({
 function courseLevel(courseId) {
   const [lvl, inLevel, need] = level(db.lessons.filter((l) => courseId == null || courseOf(l) === courseId).reduce((a, l) => a + l.xp, 0));
   const name = courseName(courseId);
-  const titleAt = (n) => (name ? STAGES : TITLES)[Math.min(9, Math.floor((n - 1) / 10))];
+  // ?long: wie der Ersatz-Titel im Kern, solange die KI noch nichts geschrieben hat: „Kursname · Stufenwort“
+  const titleAt = (n) => (LONG && name ? `${name} · ${TITLES[Math.min(9, Math.floor((n - 1) / 10))]}` : (name ? STAGES : TITLES)[Math.min(9, Math.floor((n - 1) / 10))]);
   const next = (Math.floor((lvl - 1) / 10) + 1) * 10 + 1;
   return { level: lvl, level_xp: inLevel, level_need: need, title: titleAt(lvl), next_title: next <= 91 ? { level: next, title: titleAt(next) } : null };
 }
@@ -259,6 +269,7 @@ function stats(courseId = null) {
     streak: streak(),
     xp_today: week[6].xp,
     goal: db.goal,
+    tour: db.tour ?? 0,
     total_xp: db.lessons.reduce((a, l) => a + l.xp, 0),
     lessons: db.lessons.filter((l) => l.main !== false).length,
     due: visible().filter((x) => x.box > 0 && x.due_at <= now()).length,
@@ -306,6 +317,8 @@ function toExercise(x) {
     groups: x.groups.map((g) => g.name),
     spots: x.spots.map((s) => [s.x, s.y, s.w, s.h]),
     image: x.kind === "label" ? db.figures.find((f) => f.id === x.figure_id)?.image ?? null : null,
+    // Beispiel für übernommene Aufgaben: die erste Frage stammt aus einer Altklausur, die zweite aus den Folien
+    origin: { 1: "klausur", 2: "folie" }[x.id] ?? null,
   };
 }
 const passed = (m, n) => m === 0 || (m === 1 && n >= 6);
@@ -388,7 +401,7 @@ const handlers = {
         documents: db.documents
           .filter((d) => d.course_id === c.id)
           .sort((a, b) => firstIdx(a) - firstIdx(b))
-          .map((d) => ({ id: d.id, name: d.name })),
+          .map((d) => ({ id: d.id, name: d.name, kind: d.kind ?? "skript", reading: d.reading ?? 0, tasks: d.tasks ?? 0, adopted: d.adopted ?? 0, unmatched: d.unmatched ?? 0, failed: 0 })),
       };
     }),
   create_course: ({ name, examDate }) => {
@@ -409,10 +422,17 @@ const handlers = {
     db.courses = db.courses.filter((c) => c.id !== id);
     db.units = db.units.filter((u) => u.course_id !== id);
   },
-  import_document: ({ courseId, name, pages, figures = [] }) => {
+  import_document: ({ courseId, name, pages, figures = [], kind = "skript" }) => {
     const text = pages.filter((p) => p.trim());
     if (!text.length) throw "In diesem PDF wurde kein Text gefunden. Ist es eingescannt?";
     const docId = db.nextId++;
+    // Übung/Altklausur: keine Einheiten; „die KI“ liest die Aufgaben nach 2 s
+    if (kind !== "skript") {
+      const d = { id: docId, course_id: courseId, name, kind, reading: 1 };
+      db.documents.push(d);
+      setTimeout(() => (Object.assign(d, { reading: 0, tasks: 7, adopted: 5, unmatched: 1 }), fire("course-updated", courseId)), 2000);
+      return { units: 0, figures: 0, skipped: 0 };
+    }
     db.documents.push({ id: docId, course_id: courseId, name });
     const n = Math.max(1, Math.round(text.join("").length / 5000));
     let idx = db.units.filter((u) => u.course_id === courseId).length;
@@ -463,8 +483,17 @@ const handlers = {
       }),
   unit: ({ unitId }) => {
     const u = db.units.find((x) => x.id === unitId);
-    const text = `${u.title}\n\n${u.summary}\n\nAuf diesen Folien steht der ausführliche Stoff zum Thema, so wie er im Skript steht. Hier kannst du nachlesen, was die KI zusammengefasst hat.`;
+    const text = `${u.title}\n${u.summary}\n\nAuf diesen Folien steht der ausführliche Stoff zum Thema, so wie er im Skript steht.\nHier kannst du nachlesen, was die KI zusammengefasst hat.\n\nWas versteht man unter dem Gleichgewichtspreis?\nDer Preis, bei dem angebotene und nachgefragte Menge gleich sind.`;
     return { ...u, text, orga: u.orga ?? 0, exam: u.exam ?? [], document: db.documents.find((d) => d.id === u.document_id).name, explanation: u.explanation ?? null, terms: db.terms.filter((t) => t.unit_id === unitId).map((t) => ({ ...t, unit_title: u.title })) };
+  },
+  // Wie im Kern: je Folie eine Notiz oder null (verworfen); beim ersten Mal „schreibt“ die KI 1,5 s
+  slide_notes: async ({ unitId }) => {
+    const u = db.units.find((x) => x.id === unitId);
+    if (!u.slides) {
+      await new Promise((r) => setTimeout(r, 1500));
+      u.slides = [{ about: u.title, key: u.summary || "Das Wichtigste dieser Einheit auf einen Blick." }, null, { about: "Gleichgewichtspreis", key: "Beim Gleichgewichtspreis sind angebotene und nachgefragte Menge gleich." }];
+    }
+    return u.slides;
   },
   search_terms: ({ query }) => db.terms.filter((t) => (t.term + t.definition).toLowerCase().includes(query.toLowerCase())).map((t) => ({ ...t, unit_title: db.units.find((u) => u.id === t.unit_id).title })),
   explain: async ({ unitId, onToken }) => {
@@ -486,6 +515,12 @@ const handlers = {
     const pool = wrongCourse != null ? visible().filter((x) => x.wrong && inCourse(x)) : unitId == null ? visible().filter((x) => x.box > 0 && x.due_at <= now()) : visible().filter((x) => x.unit_id === unitId);
     if (wrongCourse != null) return { ready: true, failed: false, exercises: shuffle(pool).slice(0, 12).map(toExercise) };
     if (!pool.length && unitId != null) return { ready: false, failed: false, exercises: [] };
+    if (db.units.find((u) => u.id === unitId)?.tour) {
+      // App-Tour: feste Reihenfolge, zum Schluss Begriffe zuordnen
+      const t = db.terms.filter((x) => x.unit_id === unitId);
+      const match = { id: null, kind: "match", prompt: "Ordne die Begriffe zu", options: [], pairs: t.map((x) => [x.term, x.definition]), groups: [], spots: [], image: null };
+      return { ready: true, failed: false, exercises: [...pool.map(toExercise), ...(t.length >= 3 ? [match] : [])] };
+    }
     const ex = shuffle(pool).slice(0, 8).map(toExercise);
     const terms = shuffle(db.terms.filter((t) => (unitId == null ? pool.some((p) => p.unit_id === t.unit_id) : t.unit_id === unitId))).slice(0, 4);
     if (terms.length >= 3) ex.splice(Math.min(3, ex.length), 0, { id: null, kind: "match", prompt: "Ordne die Begriffe zu", options: [], pairs: terms.map((t) => [t.term, t.definition]), groups: [], spots: [], image: null });
@@ -515,7 +550,7 @@ const handlers = {
     const t = Date.now();
     const rounds = b.ex.length;
     const theirN = Math.max(0, Math.min(rounds, Math.floor((t - start) / 4000)));
-    const them = { name: "Mia", course: null, answered: theirN, correct: Math.ceil(theirN / 2), ms: theirN * 4000, gave_up: false };
+    const them = { name: LONG ? "Maximiliane-Alexandra Hohenstein-Wittelsbach" : "Mia", course: null, answered: theirN, correct: Math.ceil(theirN / 2), ms: theirN * 4000, gave_up: false };
     const me = { name: "Ich", course: db.courses[0]?.name, answered: b.mine.length, correct: b.mine.filter((m) => m.ok).length, ms: b.mine.at(-1)?.ms ?? 0, gave_up: b.gaveUp };
     const done = b.gaveUp || (me.answered === rounds && theirN === rounds);
     const state = t < b.t0 + 2000 ? "waiting" : done ? "done" : t < start ? "countdown" : "running";
@@ -551,13 +586,17 @@ const handlers = {
     const s = stats(course);
     if (partial || !total) return { xp, correct, total, stats: s, level_up: s.level > was.level, badges: [], before: null, next: null, cheer: "" };
     // Mock: „Im Fluss“ schon ab 3 in Folge, damit man die Erfolgs-Chips sieht
-    const won = BADGES.filter((b) => course != null && !b.global && !db.badges[badgeKey(b, course)] && ((b.id === "perfect" && total >= 5 && correct >= total) || (b.id === "run10" && bestRun >= 3)));
+    const won = BADGES.filter(
+      (b) => course != null && !b.global && !db.badges[badgeKey(b, course)] && ((b.id === "perfect" && total >= 5 && correct >= total) || (b.id === "run10" && bestRun >= 3) || (LONG && ["perfect", "level10"].includes(b.id))),
+    );
     won.forEach((b) => (db.badges[badgeKey(b, course)] = now()));
     const fresh = won.map((b) => badgeOut(b, course));
-    const next = db.units.find((u) => u.status === "ready" && u.id !== unitId && !db.lessons.some((l) => l.unit_id === u.id));
+    const next = course == null ? null : db.units.find((u) => u.status === "ready" && !u.tour && u.id !== unitId && !db.lessons.some((l) => l.unit_id === u.id));
     const acc = Math.round((100 * correct) / Math.max(1, total));
     const level_up = s.level > was.level;
-    const cheer = level_up
+    const cheer = LONG
+      ? `Besser als beim letzten Mal in „${db.units.find((u) => u.id === unitId)?.title ?? "Wiederholung"}“. Das ist echter Fortschritt.`
+      : level_up
       ? `Level ${s.level} erreicht: ${s.title}. Stark!`
       : fresh.length
         ? `Neuer Erfolg: ${fresh[0].title}. Verdient!`
@@ -572,6 +611,15 @@ const handlers = {
   },
   badges: ({ courseId = null } = {}) => BADGES.filter((b) => b.global || courseId != null).map((b) => badgeOut(b, courseId)),
   set_goal: ({ xp }) => (db.goal = xp),
+  set_tour: ({ version }) => (db.tour = Math.max(db.tour ?? 0, version)),
+  // Nur die App-Tour: unsichtbare Einheit (kein Kurs, also nicht im Pfad, in Falsche oder Wiederholen) mit ihren Fragen
+  demo_tour: ({ questions, terms }) => {
+    const unit = { id: db.nextId++, course_id: null, document_id: null, idx: 99, page_from: 1, page_to: 1, title: "So funktioniert Lernpfad", summary: "", status: "ready", q_state: 2, tour: true };
+    db.units.push(unit);
+    for (const { figure, ...x } of questions) handlers.create_question({ unitId: unit.id, ...x, ...(figure === "chart" ? { figureId: 2, spots: CURVE_SPOTS } : {}) });
+    db.terms.push(...terms.map(([term, definition]) => ({ id: db.nextId++, unit_id: unit.id, term, definition })));
+    return unit.id;
+  },
   retry_questions: () => null,
   unit_questions: ({ unitId }) => db.questions.filter((x) => x.unit_id === unitId).map(full),
   question: ({ questionId }) => full(db.questions.find((x) => x.id === questionId)),
@@ -722,7 +770,7 @@ const handlers = {
   },
   delete_question: ({ questionId }) => (db.questions = db.questions.filter((x) => x.id !== questionId)),
   // Server-Modus (?server): Konto, Geräte, Mitglieder
-  session: () => (q.has("server") ? { mode: "server", user, setup: false, report: true } : { mode: "local", user: null }),
+  session: () => (SERVER ? { mode: "server", user, setup: false, report: true } : { mode: "local", user: null }),
   login: ({ name, password }) => {
     if (password !== "richtig-gutes-passwort") {
       if (++fails >= 4) throw { locked: 30, message: "Zu viele Versuche." };
@@ -778,7 +826,7 @@ class Channel {
   };
 }
 
-window.__TAURI__ = {
+export const backend = {
   core: {
     Channel,
     // wie src-tauri/src/lib.rs: rpc(cmd, args) und rpc_stream(cmd, args, onToken)

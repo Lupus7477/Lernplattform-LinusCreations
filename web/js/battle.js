@@ -88,6 +88,7 @@ export async function render() {
     active,
     h(
       "div.card",
+      { "data-tour": "battle" },
       h("div.field", h("label", { for: "battle-course" }, "Dein Kurs"), select),
       h("p.hint", "Gewinnen bringt XP für die Bestenliste: 2 je richtige Antwort, 10 für den Sieg. Dazu zählen deine XP aus dem Lernen."),
       h("p.hint", "Ihr braucht keinen gemeinsamen Kurs: Jeder spielt mit seinem eigenen. Der Code sucht die Aufgaben so aus, dass ihr an jeder Stelle dieselbe Art mit gleich vielen Teilen bekommt. Mit demselben Kurs sind es genau dieselben Fragen."),

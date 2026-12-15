@@ -234,6 +234,18 @@ async function findFigure(page, content) {
 const status = h("div.stack", { role: "status", "aria-live": "polite" });
 // Während eines Imports wird nicht neu gezeichnet (Eingaben und Fortschritt bleiben stehen); danach einmal.
 let importing = false;
+// Art der nächsten PDFs; bleibt beim Neuzeichnen stehen
+let kind = "skript";
+const KINDS = [
+  ["skript", "Skript"],
+  ["uebung", "Übung"],
+  ["klausur", "Alt­klausur"], // weiches Trennzeichen: auf schmalen Handys „Alt-/klausur“ statt „Altklausu/r“
+];
+const KIND_HINT = {
+  skript: "Vorlesungsskripte oder Folien. Mehrere auf einmal gehen auch.",
+  uebung: "Übungsblätter, gern mit Musterlösung. Ihre Aufgaben werden zu Fragen, und die KI fragt ähnlich.",
+  klausur: "Alte Klausuren. Ihre Aufgaben kommen ins Prüfungstraining, ihre Themen werden als Prüfungsschwerpunkte vorgeschlagen.",
+};
 
 export async function render() {
   const page = h("div.page");
@@ -275,7 +287,8 @@ const importedText = (r) =>
  * PDFs einlesen. Ein neuer Kurs entsteht erst, wenn das erste PDF Text hat; klappt keins, wird er wieder entfernt.
  * Am Ende sagt die App ehrlich, wie viele PDFs eingelesen wurden.
  */
-async function importPdfs(files, target) {
+async function importPdfs(files, target, kind) {
+  const script = kind === "skript";
   status.replaceChildren();
   importing = true;
   let courseId = target.id ?? null;
@@ -285,14 +298,17 @@ async function importPdfs(files, target) {
     for (const file of files) {
       const row = progressRow(file.name);
       try {
-        const { pages, figures } = await readPdf(file, (n, of, figs) =>
-          row.progress(`Seite ${n} von ${of} gelesen${figs ? ` · ${figs} ${figs === 1 ? "Grafik" : "Grafiken"} gefunden` : ""}`, n / of),
+        const { pages, figures } = await readPdf(
+          file,
+          (n, of, figs) => row.progress(`Seite ${n} von ${of} gelesen${figs ? ` · ${figs} ${figs === 1 ? "Grafik" : "Grafiken"} gefunden` : ""}`, n / of),
+          { withFigures: script },
         );
         if (courseId == null) {
           courseId = await call("create_course", { name: target.name, examDate: target.examDate });
           created = true;
         }
-        row.done(importedText(await call("import_document", { courseId, name: file.name, pages, figures })));
+        const r = await call("import_document", { courseId, name: file.name, pages, figures, kind });
+        row.done(script ? importedText(r) : "Die KI liest die Aufgaben und sucht den passenden Stoff in deinem Skript.");
         ok++;
       } catch (e) {
         row.failed(e);
@@ -306,7 +322,8 @@ async function importPdfs(files, target) {
   await loadCourses().catch(fail);
   if (ok) selectCourse(courseId);
   emit("courses");
-  if (ok === files.length) toast(`${ok === 1 ? "Eingelesen" : `Alle ${ok} PDFs eingelesen`}. Die ersten Lektionen erscheinen gleich im Lernpfad.`);
+  const next = script ? "Die ersten Lektionen erscheinen gleich im Lernpfad." : "Die Aufgaben kommen nach und nach in die Lektionen.";
+  if (ok === files.length) toast(`${ok === 1 ? "Eingelesen" : `Alle ${ok} PDFs eingelesen`}. ${next}`);
   else if (ok) toast(`${ok} von ${files.length} PDFs eingelesen. Was nicht geklappt hat, steht oben in Rot.`, { error: true });
 }
 
@@ -335,14 +352,17 @@ function content(page) {
   }
 
   const input = h("input", { type: "file", accept: "application/pdf,.pdf", multiple: true, hidden: true });
+  const dropHint = h("span.muted", KIND_HINT[kind]);
   const drop = h(
     "label.drop",
-    { tabindex: "0", onkeydown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), input.click()) },
+    { tabindex: "0", "data-tour": "drop", onkeydown: (e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), input.click()) },
     icon("file-pdf"),
     h("b", "PDF auswählen"),
-    h("span.muted", "Vorlesungsskripte, Folien oder Übungsblätter. Mehrere auf einmal gehen auch."),
+    dropHint,
     input,
   );
+  const kinds = segmented(KINDS, kind, (k) => ((kind = k), (dropHint.textContent = KIND_HINT[k])), "Art des PDFs");
+  kinds.dataset.tour = "kinds";
   drop.addEventListener("dragover", (e) => (e.preventDefault(), drop.classList.add("over")));
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", (e) => {
@@ -370,13 +390,16 @@ function content(page) {
     if (importing) return toast("Es wird gerade schon eingelesen. Warte kurz, bis es fertig ist.");
     if (!pdfs.length) return toast("Das ist kein PDF. Wähle eine PDF-Datei aus.", { error: true });
     const target = targetCourse();
-    if (target) importPdfs(pdfs, target).catch(fail);
+    if (!target) return;
+    // Aufgaben brauchen Stoff, dem sie zugeordnet werden
+    if (kind !== "skript" && !target.id) return toast("Lade zuerst ein Skript in den Kurs. Die Aufgaben suchen ihren Stoff darin.", { error: true });
+    importPdfs(pdfs, target, kind).catch(fail);
   }
 
   return [
     h("h1", "Skript hinzufügen"),
     aiNotice(),
-    h("div.card", pick ? h("div.field", h("label", { for: "course-pick" }, "Kurs"), pick) : h("h2", "Neuer Kurs"), newFields, drop, status),
+    h("div.card", pick ? h("div.field", h("label", { for: "course-pick" }, "Kurs"), pick) : h("h2", "Neuer Kurs"), newFields, kinds, drop, status),
     state.courses.length ? h("h2", "Deine Kurse") : null,
     ...state.courses.map((c) => courseCard(c, page)),
     state.session?.mode === "server" ? leftCourses() : null,
@@ -429,11 +452,40 @@ async function leaveCourse(c) {
   toast(`„${c.name}“ verlassen.`);
 }
 
+/** Übung und Altklausur: Symbol und Name der Art. */
+const EXTRA = { uebung: { icon: "pencil-simple", label: "Übung" }, klausur: { icon: "target", label: "Altklausur" } };
+
+/** Stand der Aufgaben einer Übung oder Altklausur. */
+function taskLine(d) {
+  if (d.reading) return "Die KI liest die Aufgaben …";
+  if (!d.tasks) return "Keine Aufgaben gefunden.";
+  const open = d.tasks - d.adopted - d.unmatched - d.failed;
+  return [
+    `${d.tasks} ${d.tasks === 1 ? "Aufgabe" : "Aufgaben"}`,
+    `${d.adopted} übernommen`,
+    open > 0 ? `${open} ${open === 1 ? "folgt" : "folgen"} noch` : null,
+    d.unmatched ? `${d.unmatched} ohne passenden Stoff im Skript` : null,
+    d.failed ? `${d.failed} nicht umwandelbar` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function courseCard(c) {
   const done = c.ready === c.units;
   const badge = !c.mine ? h("span.badge", `von ${c.owner}`) : c.share_all ? h("span.badge", "Mit allen geteilt") : c.members ? h("span.badge", `Geteilt mit ${c.members}`) : null;
-  // Eigene PDFs: sortieren (ab zwei), ersetzen (neue Fassung) oder löschen, beides mit Rückfrage
-  const n = c.documents.length;
+  // Eigene Skripte: sortieren (ab zwei), ersetzen (neue Fassung) oder löschen, beides mit Rückfrage.
+  // Übungen und Altklausuren stehen darunter, mit dem Stand ihrer Aufgaben.
+  const scripts = c.documents.filter((d) => !EXTRA[d.kind]);
+  const extras = c.documents.filter((d) => EXTRA[d.kind]);
+  const n = scripts.length;
+  const extra = (d) =>
+    h(
+      "div.doc",
+      icon(EXTRA[d.kind].icon),
+      h("div.name", h("span", d.name, " ", h("span.badge", EXTRA[d.kind].label)), h("p.hint", taskLine(d))),
+      c.mine ? h("button.icon-btn.del", { type: "button", title: "Löschen", "aria-label": `„${d.name}“ löschen`, onclick: () => deleteDoc(c, d) }, icon("trash")) : null,
+    );
   const doc = (d, i) =>
     c.mine
       ? h(
@@ -462,8 +514,9 @@ function courseCard(c) {
     ),
     c.exam_date ? h("p.muted", `Prüfung am ${fmtDate(c.exam_date)}`) : null,
     c.exam_focus ? h("p.muted", icon("target"), ` Prüfungsschwerpunkte: ${c.exam_focus.split(/\n+/).length} ${c.exam_focus.split(/\n+/).length === 1 ? "Eintrag" : "Einträge"}`) : null,
-    c.mine && n > 1 ? sortable(h("div.docs", c.documents.map(doc)), (ids, id, keyboard) => reorder(c, ids, id, keyboard)) : h("div.docs", c.documents.map(doc)),
+    c.mine && n > 1 ? sortable(h("div.docs", scripts.map(doc)), (ids, id, keyboard) => reorder(c, ids, id, keyboard)) : h("div.docs", scripts.map(doc)),
     c.mine && n > 1 ? h("p.hint", "In dieser Reihenfolge kommen die PDFs im Lernpfad.") : null,
+    extras.length ? h("div.docs", extras.map(extra)) : null,
     h("div.bar", h("i", { style: { "--p": String(c.units ? c.ready / c.units : 0) } })),
     h("p.muted.num", done ? `Alle ${c.units} Einheiten bereit` : `${c.ready} von ${c.units} Einheiten vorbereitet`),
   );
@@ -564,7 +617,7 @@ function replaceDoc(d) {
 async function deleteDoc(c, d) {
   const ok = await confirmSheet({
     title: `„${d.name}“ löschen?`,
-    text: `Alle Einheiten und Fragen aus diesem PDF werden gelöscht, mit deinem Fortschritt darin${c.shared ? " und dem aller, mit denen du den Kurs teilst" : ""}. Das lässt sich nicht rückgängig machen.`,
+    text: `${EXTRA[d.kind] ? "Alle Fragen aus den Aufgaben dieses PDFs werden gelöscht" : "Alle Einheiten und Fragen aus diesem PDF werden gelöscht"}, mit deinem Fortschritt darin${c.shared ? " und dem aller, mit denen du den Kurs teilst" : ""}. Das lässt sich nicht rückgängig machen.`,
     confirm: "Endgültig löschen",
     danger: true,
   });
@@ -684,7 +737,7 @@ function focusField(c) {
       area,
       h("span.hint", "Ein Thema pro Zeile, z. B. aus dem Stoffplan, den Lernzielen oder einer Altklausur. Fragen und Erklärungen richten sich danach."),
       h("div.row", fromPdf, file),
-      hints.length ? h("div.stack", { style: { gap: "8px" } }, h("span.hint", "Vorschläge aus deinen Folien (zum Übernehmen antippen):"), h("div.hint-chips", hints)) : null,
+      hints.length ? h("div.stack", { style: { gap: "8px" } }, h("span.hint", "Vorschläge aus deinen Folien und Altklausuren (zum Übernehmen antippen):"), h("div.hint-chips", hints)) : null,
     ),
     value: () => area.value.trim(),
   };

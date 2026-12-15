@@ -204,6 +204,27 @@ UPDATE units SET sheet = NULL;
 PRAGMA user_version = 10;
 ";
 
+/// Version 11: Folien durchgehen, Übungen und Altklausuren. `documents.kind` = skript | uebung | klausur; `documents.text` = Text
+/// einer Übung/Altklausur, bis die KI ihre Aufgaben gelesen hat (dann NULL). `units.slides` = Notizen je Folie (JSON, Reihenfolge
+/// wie im Lerntext), NULL = noch nicht geschrieben. `exercises` = Aufgaben aus Übung, Altklausur oder direkt aus den Folien;
+/// `unit_id` NULL = (noch) kein passender Stoff, `tried` = Übernehmen versucht. Übernommen = es gibt eine Frage mit `exercise_id`.
+const V11: &str = "
+ALTER TABLE documents ADD COLUMN kind TEXT NOT NULL DEFAULT 'skript';
+ALTER TABLE documents ADD COLUMN text TEXT;
+ALTER TABLE units ADD COLUMN slides TEXT;
+CREATE TABLE exercises(id INTEGER PRIMARY KEY,
+  course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  origin TEXT NOT NULL, text TEXT NOT NULL, solution TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL DEFAULT '',
+  tried INTEGER NOT NULL DEFAULT 0);
+ALTER TABLE questions ADD COLUMN exercise_id INTEGER REFERENCES exercises(id) ON DELETE CASCADE;
+CREATE INDEX exercises_unit ON exercises(unit_id);
+CREATE INDEX exercises_course ON exercises(course_id);
+CREATE INDEX questions_exercise ON questions(exercise_id);
+PRAGMA user_version = 11;
+";
+
 pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(SCHEMA)?;
@@ -245,6 +266,9 @@ pub fn open(path: &std::path::Path) -> rusqlite::Result<Connection> {
     if version < 10 {
         conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; BEGIN; {V10} COMMIT; PRAGMA foreign_keys = ON;"))?;
     }
+    if version < 11 {
+        conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; BEGIN; {V11} COMMIT; PRAGMA foreign_keys = ON;"))?;
+    }
     Ok(conn)
 }
 
@@ -281,13 +305,18 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> rusqlite::Resul
 /// 1. Prüfungsthemen einer Einheit, die auf Fragen wartet (kurz, damit die Fragen den Schwerpunkt kennen)
 /// 2. gewünschte Fragen
 /// 2b. Titel und Erfolgsnamen eines Kurses (ein kurzer Aufruf, gleich nach seinen ersten Fragen; nur genutzte Kurse)
+/// 2c. Aufgaben einer hochgeladenen Übung oder Altklausur lesen
+/// 2d. Aufgaben in Einheiten übernehmen, die gerade dran sind (Altklausur zuerst)
 /// 3. noch nicht analysierte Abschnitte
 /// 4. Prüfungsthemen der übrigen Einheiten
 /// 5. Fragen geänderter Abschnitte prüfen (PDF ersetzt)
+/// 5a. Notizen zum Folien-Durchgehen für Einheiten, die gerade dran sind
 /// 5b. Hilfsblatt-Texte prüfungsrelevanter Einheiten vorab schreiben (sonst wartet man beim Öffnen auf jede Einheit)
+/// 5c. übrige Aufgaben übernehmen
 /// 6. Motivationstexte eines Kurses schreiben (nur wenn sonst nichts ansteht)
 pub enum Task {
-    Questions { unit_id: i64, level: i64, text: String, topics: Vec<String> },
+    /// `examples` = Aufgaben aus Übung und Altklausur zu dieser Einheit: so soll die KI fragen
+    Questions { unit_id: i64, level: i64, text: String, topics: Vec<String>, examples: Vec<String> },
     /// `filter` = Organisatorisches aussortieren (aus, wenn der Nutzer „Doch einbeziehen“ gewählt hat)
     Analyze { unit_id: i64, course_id: i64, idx: i64, page_from: i64, page_to: i64, text: String, course: String, filter: bool },
     /// `info` = Titel, Zusammenfassung, Begriffe und Anfang des Lerntexts
@@ -296,6 +325,12 @@ pub enum Task {
     /// `part` = „names“ (Titel und Erfolge) oder ein Anlass für Motivationstexte
     Motivation { course_id: i64, part: &'static str },
     Sheet { unit_id: i64, title: String, text: String, topics: Vec<String> },
+    /// Aufgaben einer Übung oder Altklausur (`origin` = uebung | klausur) aus ihrem Text lesen
+    Extract { document_id: i64, course_id: i64, origin: String, text: String },
+    /// Eine Aufgabe als Frage der Einheit übernehmen; `text` = Lerntext der Einheit
+    Adopt { exercise: crate::import::Exercise, unit_id: i64, text: String },
+    /// Notizen je Folie (Folien durchgehen); `text` = Lerntext der Einheit
+    Slides { unit_id: i64, text: String },
 }
 
 fn json_list(s: Option<String>) -> Vec<String> {
@@ -322,6 +357,25 @@ fn focus_task(conn: &Connection, waiting: bool) -> rusqlite::Result<Option<Task>
     .optional()
 }
 
+/// Nächste Aufgabe zum Übernehmen, Altklausur zuerst. `in_use` = nur Einheiten, die gerade dran sind (q_state ≥ 1).
+fn adopt_task(conn: &Connection, in_use: bool) -> rusqlite::Result<Option<Task>> {
+    let sql = format!(
+        "SELECT e.id, e.origin, e.text, e.solution, u.id, u.source_text, u.orga FROM exercises e JOIN units u ON u.id = e.unit_id
+         WHERE e.tried = 0 AND u.status = 'ready' {}
+         ORDER BY CASE e.origin WHEN 'klausur' THEN 0 WHEN 'uebung' THEN 1 ELSE 2 END, u.course_id, u.idx, e.id LIMIT 1",
+        if in_use { "AND u.q_state >= 1" } else { "" }
+    );
+    conn.query_row(&sql, [], |r| {
+        let (source, orga): (String, Option<String>) = (r.get(5)?, r.get(6)?);
+        Ok(Task::Adopt {
+            exercise: crate::import::Exercise { id: r.get(0)?, origin: r.get(1)?, text: r.get(2)?, solution: r.get(3)? },
+            unit_id: r.get(4)?,
+            text: crate::import::learn_text(&source, orga.as_deref()),
+        })
+    })
+    .optional()
+}
+
 pub fn next_task(conn: &Connection) -> rusqlite::Result<Option<Task>> {
     if let Some(t) = focus_task(conn, true)? {
         return Ok(Some(t));
@@ -329,12 +383,20 @@ pub fn next_task(conn: &Connection) -> rusqlite::Result<Option<Task>> {
     // Hat der Kurs Schwerpunkte, warten die Fragen, bis die Einheit geprüft ist (Schritt 1).
     let q = conn
         .query_row(
-            "SELECT u.id, u.q_level + 1, u.source_text, u.orga, u.exam FROM units u JOIN courses c ON c.id = u.course_id
+            "SELECT u.id, u.q_level + 1, u.source_text, u.orga, u.exam,
+               (SELECT json_group_array(text) FROM (SELECT text FROM exercises WHERE unit_id = u.id AND origin != 'folie' ORDER BY origin = 'klausur' DESC, id LIMIT 3))
+             FROM units u JOIN courses c ON c.id = u.course_id
              WHERE u.status = 'ready' AND u.q_state = 1 AND (u.exam IS NOT NULL OR c.exam_focus = '') ORDER BY u.course_id, u.idx LIMIT 1",
             [],
             |r| {
                 let (source, orga): (String, Option<String>) = (r.get(2)?, r.get(3)?);
-                Ok(Task::Questions { unit_id: r.get(0)?, level: r.get(1)?, text: crate::import::learn_text(&source, orga.as_deref()), topics: json_list(r.get(4)?) })
+                Ok(Task::Questions {
+                    unit_id: r.get(0)?,
+                    level: r.get(1)?,
+                    text: crate::import::learn_text(&source, orga.as_deref()),
+                    topics: json_list(r.get(4)?),
+                    examples: json_list(r.get(5)?),
+                })
             },
         )
         .optional()?;
@@ -343,6 +405,17 @@ pub fn next_task(conn: &Connection) -> rusqlite::Result<Option<Task>> {
     }
     if let Some(course_id) = crate::motivation::wanted_names(conn) {
         return Ok(Some(Task::Motivation { course_id, part: crate::motivation::NAMES }));
+    }
+    let x = conn
+        .query_row("SELECT id, course_id, kind, text FROM documents WHERE text IS NOT NULL AND kind != 'skript' ORDER BY id LIMIT 1", [], |r| {
+            Ok(Task::Extract { document_id: r.get(0)?, course_id: r.get(1)?, origin: r.get(2)?, text: r.get(3)? })
+        })
+        .optional()?;
+    if x.is_some() {
+        return Ok(x);
+    }
+    if let Some(t) = adopt_task(conn, true)? {
+        return Ok(Some(t));
     }
     let a = conn
         .query_row(
@@ -378,6 +451,15 @@ pub fn next_task(conn: &Connection) -> rusqlite::Result<Option<Task>> {
     if r.is_some() {
         return Ok(r);
     }
+    let n = conn
+        .query_row("SELECT id, source_text, orga FROM units WHERE status = 'ready' AND q_state >= 1 AND slides IS NULL ORDER BY course_id, idx LIMIT 1", [], |r| {
+            let (source, orga): (String, Option<String>) = (r.get(1)?, r.get(2)?);
+            Ok(Task::Slides { unit_id: r.get(0)?, text: crate::import::learn_text(&source, orga.as_deref()) })
+        })
+        .optional()?;
+    if n.is_some() {
+        return Ok(n);
+    }
     let s = conn
         .query_row(
             "SELECT id, title, source_text, orga, exam FROM units WHERE status = 'ready' AND sheet IS NULL AND COALESCE(exam, '[]') != '[]' ORDER BY course_id, idx LIMIT 1",
@@ -390,6 +472,9 @@ pub fn next_task(conn: &Connection) -> rusqlite::Result<Option<Task>> {
         .optional()?;
     if s.is_some() {
         return Ok(s);
+    }
+    if let Some(t) = adopt_task(conn, false)? {
+        return Ok(Some(t));
     }
     Ok(crate::motivation::wanted_cheers(conn).map(|(course_id, part)| Task::Motivation { course_id, part }))
 }
@@ -430,7 +515,7 @@ mod tests {
         }
         let conn = open(&path).unwrap();
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM sheet_mine", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
         // Lektion ohne Einheit: nur ein Kurs → gehört zu ihm
         let courses: Vec<Option<i64>> = column(&conn, "SELECT course_id FROM lessons ORDER BY id", []).unwrap();

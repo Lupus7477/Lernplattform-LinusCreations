@@ -5,6 +5,7 @@ import { applyTheme, confirmSheet, h, icon, openExternal, openSheet, pref, segme
 import { aiNotice, aiProgress, currentCourse, emit, loadStats, state, subscribe } from "./state.js";
 import { appInfo, fail, openReport } from "./report.js";
 import { canRemind, reminderTime, setReminder } from "./remind.js";
+import { startTour } from "./tour.js";
 
 const DOW = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 const iso = (d) => d.toLocaleDateString("sv-SE"); // JJJJ-MM-TT in lokaler Zeit
@@ -45,6 +46,7 @@ function content(s, tiers, server, badges, course) {
     h("h1", "Profil"),
     h(
       "div.card.level-card",
+      { "data-tour": "level" },
       h("div.level-head", h("b.level-num", `Level ${s.level}`), h("span", s.title)),
       h("div.level-bar", h("div.bar", { role: "progressbar", "aria-label": `Level ${s.level}`, "aria-valuemin": "0", "aria-valuemax": String(s.level_need), "aria-valuenow": String(s.level_xp) }, h("i", { style: { "--p": String(s.level_xp / s.level_need) } }))),
       h("p.muted.num", `Noch ${s.level_need - s.level_xp} XP bis Level ${s.level + 1}${course ? ` in „${course.name}“` : ""}.`),
@@ -227,6 +229,7 @@ async function aboutCard() {
   const line = local ? `Lernpfad ${local} · ${variant} · Server ${info.version}` : `Lernpfad ${info.version} · ${variant}${state.session?.mode === "server" ? " · eigener Server" : ""}`;
   return h(
     "div.card",
+    { "data-tour": "about" },
     h("h2", "Über Lernpfad"),
     h("p.muted.num", line),
     h(
@@ -234,6 +237,7 @@ async function aboutCard() {
       { style: { "flex-wrap": "wrap", gap: "8px" } },
       h("button.btn.secondary", { type: "button", onclick: () => openReport({ kind: "bug" }) }, icon("warning"), "Fehler melden"),
       h("button.btn.secondary", { type: "button", onclick: () => openReport({ kind: "idea" }) }, icon("sparkle"), "Idee vorschlagen"),
+      h("button.btn.secondary", { type: "button", onclick: () => startTour(0) }, icon("path"), "App-Tour starten"),
       h("button.btn.ghost", { type: "button", onclick: () => openExternal(`https://github.com/${info.repo}`) }, icon("link-simple"), "Projekt auf GitHub"),
     ),
     h("p.hint", "Meldungen werden Issues auf GitHub. Mit gehen Systemdaten von Gerät und Server, nie dein Name."),
